@@ -100,7 +100,7 @@ class TestValidConfigLoading:
         # Unset fields keep defaults
         assert config.timeouts.callback_verification == 120
 
-    def test_username_password_auth(self, tmp_path: Path):
+    def test_username_password_auth_is_rejected(self, tmp_path: Path):
         data = _valid_config()
         data["mythic"] = {
             "server_url": MYTHIC_SERVER_URL,
@@ -108,11 +108,9 @@ class TestValidConfigLoading:
             "password": "pass123",
         }
         config_file = _write_yaml(tmp_path, data)
-        config = load_integration_config(str(config_file))
 
-        assert config.mythic.username == "admin"
-        assert config.mythic.password == "pass123"
-        assert config.mythic.api_token is None
+        with pytest.raises(ValidationError, match="api_token"):
+            load_integration_config(str(config_file))
 
     def test_build_parameters_loaded(self, tmp_path: Path):
         data = _valid_config()
@@ -180,7 +178,7 @@ class TestMissingRequiredFields:
 
         with pytest.raises(ValidationError) as exc_info:
             load_integration_config(str(config_file))
-        assert "api_token" in str(exc_info.value) or "username" in str(exc_info.value)
+        assert "api_token" in str(exc_info.value)
 
     def test_missing_agent_name(self, tmp_path: Path):
         data = _valid_config()

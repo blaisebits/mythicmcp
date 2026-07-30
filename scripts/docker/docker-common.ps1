@@ -3,12 +3,7 @@ $ErrorActionPreference = "Stop"
 $script:MythicHarnessEnvKeys = @(
   "MYTHIC_SERVER_URL",
   "MYTHIC_API_TOKEN",
-  "MYTHIC_USERNAME",
-  "MYTHIC_PASSWORD",
-  "MYTHIC_TIMEOUT",
-  "MYTHIC_AGENTS",
-  "MYTHIC_HOTLOAD",
-  "MYTHIC_DEV"
+  "MYTHIC_TIMEOUT"
 )
 
 $script:MythicUvDockerEnv = [ordered]@{

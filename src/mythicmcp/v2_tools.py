@@ -1,0 +1,1103 @@
+"""Implementations for the static v0.2 MythicMCP tools."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from mythic import mythic
+
+from mythicmcp.capabilities import (
+    CapabilityDescription,
+    DiscoveryResponse,
+    describe,
+    discover,
+)
+from mythicmcp.resolvers import ResolutionError, resolve_description
+from mythicmcp.connection import MythicContext
+from mythicmcp.structured_outputs import (
+    DEFAULT_STRUCTURED_PAGE_SIZE,
+    MAX_STRUCTURED_PAGE_SIZE,
+    merge_structured_results,
+    normalize_structured_output,
+    paginate_structured_results,
+)
+from mythicmcp.text_outputs import (
+    DEFAULT_TEXT_PAGE_CHARS,
+    MAX_TEXT_PAGE_CHARS,
+    TEXT_PAGING_THRESHOLD_CHARS,
+    TextCursorError,
+    decode_text_cursor,
+    page_text,
+)
+from mythicmcp.v2_models import (
+    ExecutionHandle,
+    FileResult,
+    ImmediateResult,
+    Observation,
+    OperationSelectionResponse,
+    StatusResponse,
+    StructuredResult,
+)
+
+
+STATIC_TOOLS = [
+    "mythic_status",
+    "mythic_discover",
+    "mythic_describe",
+    "mythic_select_operation",
+    "mythic_task",
+    "mythic_build",
+    "mythic_c2",
+    "mythic_file",
+    "mythic_service",
+    "mythic_observe",
+]
+
+MAX_FILE_BYTES = 25 * 1024 * 1024
+
+
+class V2ToolError(Exception):
+    """Safe error surfaced by the static MCP tools."""
+
+
+async def _gql(
+    context: MythicContext,
+    query: str,
+    variables: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    try:
+        return await mythic.execute_custom_query(
+            mythic=context.mythic,
+            query=query,
+            variables=variables or {},
+        )
+    except Exception as exc:
+        raise V2ToolError(f"Mythic GraphQL request failed: {type(exc).__name__}") from exc
+
+
+def _require_operation(context: MythicContext) -> int:
+    operation_id = int(context.mythic.current_operation_id or 0)
+    if not operation_id:
+        raise V2ToolError(
+            "No current operation selected. Use mythic_status and "
+            "mythic_select_operation first."
+        )
+    return operation_id
+
+
+async def get_status(context: MythicContext) -> StatusResponse:
+    result = await _gql(
+        context,
+        """
+        query V2Status {
+          operation(order_by: {name: asc}) {
+            id
+            name
+            complete
+            admin { username }
+          }
+        }
+        """,
+    )
+    operations = [
+        {
+            "id": row.get("id"),
+            "name": row.get("name", ""),
+            "complete": bool(row.get("complete")),
+            "admin": (row.get("admin") or {}).get("username", ""),
+        }
+        for row in result.get("operation", [])
+    ]
+    operation_id = int(context.mythic.current_operation_id or 0) or None
+    current = next(
+        (row["name"] for row in operations if row["id"] == operation_id),
+        context.current_operation_name,
+    )
+    context.current_operation_name = current
+    return StatusResponse(
+        user_id=context.user_id,
+        server_url=context.config.safe_server_url,
+        current_operation_id=operation_id,
+        current_operation=current,
+        operations=operations,
+        tools=STATIC_TOOLS,
+    )
+
+
+async def select_operation(
+    context: MythicContext,
+    operation_id: int,
+) -> OperationSelectionResponse:
+    if operation_id <= 0:
+        raise V2ToolError("operation_id must be positive")
+    result = await _gql(
+        context,
+        """
+        mutation V2SelectOperation($user_id: Int!, $operation_id: Int!) {
+          updateCurrentOperation(user_id: $user_id, operation_id: $operation_id) {
+            status
+            error
+            operation_id
+            name
+          }
+        }
+        """,
+        {"user_id": context.user_id, "operation_id": operation_id},
+    )
+    update = result.get("updateCurrentOperation") or {}
+    if update.get("status") != "success":
+        raise V2ToolError("Unable to select operation")
+    context.mythic.current_operation_id = int(
+        update.get("operation_id") or operation_id
+    )
+    context.current_operation_name = update.get("name") or ""
+    return OperationSelectionResponse(
+        success=True,
+        operation_id=context.mythic.current_operation_id,
+        operation_name=context.current_operation_name,
+    )
+
+
+async def discover_capabilities(
+    context: MythicContext,
+    scope: str,
+    target_type: str,
+    target_id: str,
+    search: str,
+    limit: int,
+    offset: int,
+) -> DiscoveryResponse:
+    return await discover(
+        context.mythic,
+        scope=scope,
+        target_type=target_type,
+        target_id=target_id,
+        search=search,
+        limit=limit,
+        offset=offset,
+    )
+
+
+async def _verify_callback_scope(
+    context: MythicContext,
+    callback_id: int,
+) -> int:
+    operation_id = _require_operation(context)
+    result = await _gql(
+        context,
+        """
+        query V2VerifyCallback($callback_id: Int!, $operation_id: Int!) {
+          callback(
+            where: {
+              id: {_eq: $callback_id},
+              operation_id: {_eq: $operation_id},
+              active: {_eq: true}
+            },
+            limit: 1
+          ) { id display_id }
+        }
+        """,
+        {"callback_id": callback_id, "operation_id": operation_id},
+    )
+    rows = result.get("callback") or []
+    if not rows:
+        raise V2ToolError(
+            "Callback was not found or active in the current operation"
+        )
+    display_id = int(rows[0].get("display_id") or 0)
+    if not display_id:
+        raise V2ToolError("Callback has no operator-facing display ID")
+    return display_id
+
+
+async def describe_capability(
+    context: MythicContext,
+    capability_id: str,
+    resolution: dict[str, Any] | None = None,
+) -> CapabilityDescription:
+    detail = await describe(context.mythic, capability_id)
+    if detail.target_type == "callback":
+        callback_display_id = await _verify_callback_scope(
+            context, int(detail.target_id)
+        )
+        metadata = dict(detail.metadata)
+        metadata["callback_display_id"] = callback_display_id
+        detail = detail.model_copy(update={"metadata": metadata})
+    if not resolution:
+        return detail
+    try:
+        return await resolve_description(context, detail, resolution)
+    except ResolutionError as exc:
+        raise V2ToolError(str(exc)) from exc
+
+
+def _serialize_task_arguments(
+    detail: CapabilityDescription,
+    arguments: str | dict[str, Any],
+    parameter_group: str,
+) -> tuple[str, str | None]:
+    schema = detail.input_schema
+    if schema.get("type") == "string":
+        if not isinstance(arguments, str):
+            raise V2ToolError("This command requires raw string arguments")
+        if parameter_group:
+            raise V2ToolError("CLI commands do not accept parameter_group")
+        return arguments, None
+    if not isinstance(arguments, dict):
+        raise V2ToolError("This command requires structured object arguments")
+
+    groups = schema.get("oneOf") or []
+    selected_schema = schema
+    if groups and not parameter_group:
+        raise V2ToolError(
+            "parameter_group is required because this command has multiple "
+            "Mythic parameter groups"
+        )
+    if groups:
+        by_name = {
+            group.get("x-mythic-parameter-group"): group
+            for group in groups
+            if group.get("x-mythic-parameter-group")
+        }
+        if parameter_group not in by_name:
+            raise V2ToolError(
+                f"parameter_group must be one of: {', '.join(sorted(by_name))}"
+            )
+        selected_schema = by_name[parameter_group]
+    elif not parameter_group:
+        parameter_group = schema.get("x-mythic-parameter-group", "")
+
+    properties = selected_schema.get("properties") or {}
+    unknown = sorted(set(arguments) - set(properties))
+    if unknown and selected_schema.get("additionalProperties") is False:
+        raise V2ToolError(
+            f"Unknown command arguments: {', '.join(unknown)}"
+        )
+    missing = sorted(set(selected_schema.get("required") or []) - set(arguments))
+    if missing:
+        raise V2ToolError(
+            f"Missing required command arguments: {', '.join(missing)}"
+        )
+    return json.dumps(arguments, separators=(",", ":")), parameter_group or None
+
+async def create_task(
+    context: MythicContext,
+    capability_id: str,
+    arguments: str | dict[str, Any],
+    parameter_group: str = "",
+    files: list[str] | None = None,
+    token_id: int | None = None,
+) -> ExecutionHandle:
+    _require_operation(context)
+    detail = await describe_capability(context, capability_id)
+    if detail.kind != "callback_command" or not detail.executable:
+        raise V2ToolError("capability_id is not an executable callback command")
+    params, selected_group = _serialize_task_arguments(
+        detail, arguments, parameter_group
+    )
+    callback_display_id = int(detail.metadata.get("callback_display_id") or 0)
+    if not callback_display_id:
+        raise V2ToolError("Callback display ID was not resolved")
+    result = await _gql(
+        context,
+        """
+        mutation V2CreateTask(
+          $callback_id: Int!,
+          $command: String!,
+          $payload_type: String,
+          $params: String!,
+          $parameter_group_name: String,
+          $files: [String],
+          $token_id: Int
+        ) {
+          createTask(
+            callback_id: $callback_id,
+            command: $command,
+            payload_type: $payload_type,
+            params: $params,
+            parameter_group_name: $parameter_group_name,
+            files: $files,
+            token_id: $token_id
+          ) {
+            status
+            error
+            id
+            display_id
+          }
+        }
+        """,
+        {
+            "callback_id": callback_display_id,
+            "command": detail.name,
+            "payload_type": detail.metadata.get("source") or None,
+            "params": params,
+            "parameter_group_name": selected_group,
+            "files": files or None,
+            "token_id": token_id,
+        },
+    )
+    created = result.get("createTask") or {}
+    if created.get("status") != "success" or not created.get("id"):
+        raise V2ToolError("Mythic did not create the task")
+    task_id = int(created["id"])
+    return ExecutionHandle(
+        handle=f"task:{task_id}",
+        kind="task",
+        status=created.get("status", "submitted"),
+        id=task_id,
+        display_id=created.get("display_id"),
+        message="Task submitted; use mythic_observe for status and output.",
+    )
+
+
+def _validate_payload_arguments(
+    detail: CapabilityDescription,
+    arguments: dict[str, Any],
+) -> None:
+    schema = detail.input_schema
+    properties = schema.get("properties") or {}
+    unknown = sorted(set(arguments) - set(properties))
+    if unknown and schema.get("additionalProperties") is False:
+        raise V2ToolError(f"Unknown payload arguments: {', '.join(unknown)}")
+    missing = sorted(set(schema.get("required") or []) - set(arguments))
+    if missing:
+        raise V2ToolError(
+            f"Missing required payload arguments: {', '.join(missing)}"
+        )
+
+    filename = arguments.get("filename")
+    if not isinstance(filename, str) or not filename.strip():
+        raise V2ToolError("filename must be a non-empty string")
+    selected_os = arguments.get("selected_os")
+    supported_os = (properties.get("selected_os") or {}).get("enum") or []
+    if not isinstance(selected_os, str) or (
+        supported_os and selected_os not in supported_os
+    ):
+        raise V2ToolError("selected_os is not supported by this payload type")
+
+    build_parameters = arguments.get("build_parameters")
+    if not isinstance(build_parameters, dict):
+        raise V2ToolError("build_parameters must be an object")
+    build_schema = properties.get("build_parameters") or {}
+    build_properties = build_schema.get("properties") or {}
+    unknown_build = sorted(set(build_parameters) - set(build_properties))
+    if unknown_build and build_schema.get("additionalProperties") is False:
+        raise V2ToolError(
+            f"Unknown build parameters: {', '.join(unknown_build)}"
+        )
+    missing_build = sorted(
+        set(build_schema.get("required") or []) - set(build_parameters)
+    )
+    if missing_build:
+        raise V2ToolError(
+            f"Missing required build parameters: {', '.join(missing_build)}"
+        )
+
+    commands = arguments.get("commands", [])
+    allowed_commands = (
+        (properties.get("commands") or {}).get("items") or {}
+    ).get("enum") or []
+    if not isinstance(commands, list) or not all(
+        isinstance(command, str) for command in commands
+    ):
+        raise V2ToolError("commands must be an array of strings")
+    invalid_commands = sorted(set(commands) - set(allowed_commands))
+    if invalid_commands:
+        raise V2ToolError(
+            f"Commands are not available for this payload type: "
+            f"{', '.join(invalid_commands)}"
+        )
+
+    c2_profiles = arguments.get("c2_profiles")
+    allowed_profiles = set(detail.metadata.get("compatible_c2_profiles") or [])
+    profile_schemas = (
+        (properties.get("c2_profiles") or {}).get("items") or {}
+    ).get("oneOf") or []
+    if not isinstance(c2_profiles, list):
+        raise V2ToolError("c2_profiles must be an array")
+    for entry in c2_profiles:
+        if not isinstance(entry, dict):
+            raise V2ToolError("Each c2_profiles entry must be an object")
+        if set(entry) != {"c2_profile", "c2_profile_parameters"}:
+            raise V2ToolError(
+                "Each C2 entry requires only c2_profile and "
+                "c2_profile_parameters"
+            )
+        if entry["c2_profile"] not in allowed_profiles:
+            raise V2ToolError(
+                f"C2 profile '{entry['c2_profile']}' is not compatible"
+            )
+        if not isinstance(entry["c2_profile_parameters"], dict):
+            raise V2ToolError("c2_profile_parameters must be an object")
+        matching_schemas = [
+            profile_schema
+            for profile_schema in profile_schemas
+            if entry["c2_profile"]
+            in (
+                (
+                    (profile_schema.get("properties") or {}).get("c2_profile")
+                    or {}
+                ).get("enum")
+                or []
+            )
+        ]
+        if not matching_schemas:
+            continue
+        c2_parameter_schema = (
+            (matching_schemas[0].get("properties") or {}).get(
+                "c2_profile_parameters"
+            )
+            or {}
+        )
+        parameter_values = entry["c2_profile_parameters"]
+        parameter_properties = c2_parameter_schema.get("properties") or {}
+        unknown_parameters = sorted(
+            set(parameter_values) - set(parameter_properties)
+        )
+        if (
+            unknown_parameters
+            and c2_parameter_schema.get("additionalProperties") is False
+        ):
+            raise V2ToolError(
+                f"Unknown parameters for C2 profile "
+                f"'{entry['c2_profile']}': {', '.join(unknown_parameters)}"
+            )
+        missing_parameters = sorted(
+            set(c2_parameter_schema.get("required") or [])
+            - set(parameter_values)
+        )
+        if missing_parameters:
+            raise V2ToolError(
+                f"Missing required parameters for C2 profile "
+                f"'{entry['c2_profile']}': {', '.join(missing_parameters)}"
+            )
+
+def _normalize_payload_definition(
+    payload_type: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    definition = dict(arguments)
+    definition["payload_type"] = payload_type
+    build_parameters = definition.get("build_parameters", {})
+    if isinstance(build_parameters, dict):
+        definition["build_parameters"] = [
+            {"name": name, "value": value}
+            for name, value in build_parameters.items()
+        ]
+    definition.setdefault("commands", [])
+    definition.setdefault("description", "")
+    return definition
+
+
+async def create_build(
+    context: MythicContext,
+    capability_id: str,
+    arguments: dict[str, Any],
+) -> ExecutionHandle:
+    _require_operation(context)
+    detail = await describe_capability(context, capability_id)
+    if detail.kind != "payload_build" or not detail.executable:
+        raise V2ToolError("capability_id is not an executable payload build")
+    _validate_payload_arguments(detail, arguments)
+    definition = _normalize_payload_definition(detail.target_id, arguments)
+    result = await _gql(
+        context,
+        """
+        mutation V2CreatePayload($definition: String!) {
+          createPayload(payloadDefinition: $definition) {
+            status
+            error
+            uuid
+          }
+        }
+        """,
+        {"definition": json.dumps(definition, separators=(",", ":"))},
+    )
+    created = result.get("createPayload") or {}
+    if created.get("status") != "success" or not created.get("uuid"):
+        raise V2ToolError("Mythic did not create the payload build")
+    payload_uuid = str(created["uuid"])
+    return ExecutionHandle(
+        handle=f"payload:{payload_uuid}",
+        kind="payload",
+        status=created.get("status", "submitted"),
+        id=payload_uuid,
+        message="Payload build submitted; use mythic_observe for build status.",
+    )
+
+
+async def _verify_payload_c2(
+    context: MythicContext,
+    payload_uuid: str,
+    profile_name: str,
+) -> None:
+    operation_id = _require_operation(context)
+    result = await _gql(
+        context,
+        """
+        query V2VerifyPayloadC2(
+          $uuid: String!,
+          $operation_id: Int!
+        ) {
+          payload(
+            where: {
+              uuid: {_eq: $uuid},
+              operation_id: {_eq: $operation_id},
+              deleted: {_eq: false}
+            }
+          ) {
+            payloadc2profiles { c2profile { name } }
+          }
+        }
+        """,
+        {"uuid": payload_uuid, "operation_id": operation_id},
+    )
+    rows = result.get("payload", [])
+    if not rows:
+        raise V2ToolError("Payload was not found in the current operation")
+    profiles = {
+        (entry.get("c2profile") or {}).get("name")
+        for entry in rows[0].get("payloadc2profiles") or []
+    }
+    if profile_name not in profiles:
+        raise V2ToolError(
+            f"Payload does not use C2 profile '{profile_name}'"
+        )
+
+
+async def _verify_file_scope(
+    context: MythicContext,
+    file_uuid: str,
+) -> None:
+    operation_id = _require_operation(context)
+    if not file_uuid:
+        raise V2ToolError("file_uuid is required")
+    result = await _gql(
+        context,
+        """
+        query V2VerifyFile($file_uuid: String!, $operation_id: Int!) {
+          filemeta(
+            where: {
+              agent_file_id: {_eq: $file_uuid},
+              operation_id: {_eq: $operation_id}
+            },
+            limit: 1
+          ) { id display_id }
+        }
+        """,
+        {"file_uuid": file_uuid, "operation_id": operation_id},
+    )
+    if not result.get("filemeta"):
+        raise V2ToolError("File was not found in the current operation")
+
+
+C2_DOCUMENTS = {
+    "startStopProfile": """
+      mutation V2StartStop($id: Int!, $action: String) {
+        startStopProfile(id: $id, action: $action) {
+          status error output version
+        }
+      }
+    """,
+    "c2HostFile": """
+      mutation V2HostFile(
+        $c2_id: Int!,
+        $file_uuid: String!,
+        $host_url: String!,
+        $remove: Boolean,
+        $alert_on_download: Boolean
+      ) {
+        c2HostFile(
+          c2_id: $c2_id,
+          file_uuid: $file_uuid,
+          host_url: $host_url,
+          remove: $remove,
+          alert_on_download: $alert_on_download
+        ) { status error }
+      }
+    """,
+    "config_check": """
+      query V2ConfigCheck($uuid: String!) {
+        config_check(uuid: $uuid) { status error output }
+      }
+    """,
+    "redirect_rules": """
+      query V2RedirectRules($uuid: String!) {
+        redirect_rules(uuid: $uuid) { status error output }
+      }
+    """,
+    "c2GetIOC": """
+      query V2GetIOC($uuid: String!) {
+        c2GetIOC(uuid: $uuid) { status error output }
+      }
+    """,
+    "c2SampleMessage": """
+      query V2SampleMessage($uuid: String!) {
+        c2SampleMessage(uuid: $uuid) { status error output }
+      }
+    """,
+}
+
+
+async def run_c2_action(
+    context: MythicContext,
+    capability_id: str,
+    arguments: dict[str, Any],
+) -> ImmediateResult:
+    detail = await describe_capability(context, capability_id)
+    if detail.kind != "c2_action" or not detail.executable or not detail.graphql:
+        raise V2ToolError("capability_id is not an executable C2 action")
+    field = detail.graphql.field
+    document = C2_DOCUMENTS.get(field)
+    if not document:
+        raise V2ToolError("Unsupported C2 action")
+
+    variables = dict(arguments)
+    if field == "startStopProfile":
+        variables["id"] = int(detail.metadata["c2_profile_id"])
+    elif field == "c2HostFile":
+        await _verify_file_scope(
+            context, str(arguments.get("file_uuid") or "")
+        )
+        variables["c2_id"] = int(detail.metadata["c2_profile_id"])
+        variables.setdefault("remove", False)
+        variables.setdefault("alert_on_download", False)
+    else:
+        payload_uuid = str(arguments.get("payload_uuid") or "")
+        if not payload_uuid:
+            raise V2ToolError("payload_uuid is required")
+        await _verify_payload_c2(context, payload_uuid, detail.target_id)
+        variables = {"uuid": payload_uuid}
+
+    result = await _gql(context, document, variables)
+    action_result = result.get(field) or {}
+    status = action_result.get("status", "")
+    error = (
+        "" if status == "success" else "Mythic C2 action failed"
+    )
+    return ImmediateResult(
+        success=status == "success",
+        capability_id=capability_id,
+        status=status,
+        error=error,
+        output=action_result.get("output"),
+    )
+
+
+async def run_service_action(
+    context: MythicContext,
+    capability_id: str,
+    arguments: dict[str, Any],
+) -> ImmediateResult:
+    del arguments
+    detail = await describe_capability(context, capability_id)
+    if (
+        detail.kind != "service_test"
+        or not detail.executable
+        or not detail.graphql
+        or detail.graphql.field != "consumingServicesTestWebhook"
+    ):
+        raise V2ToolError(
+            "This service capability has no authenticated GraphQL action"
+        )
+    result = await _gql(
+        context,
+        """
+        mutation V2TestService($service_type: String!) {
+          consumingServicesTestWebhook(service_type: $service_type) {
+            status
+            error
+          }
+        }
+        """,
+        {"service_type": detail.metadata.get("service_type", "")},
+    )
+    tested = result.get("consumingServicesTestWebhook") or {}
+    return ImmediateResult(
+        success=tested.get("status") == "success",
+        capability_id=capability_id,
+        status=tested.get("status", ""),
+        error=(
+            ""
+            if tested.get("status") == "success"
+            else "Mythic service action failed"
+        ),
+    )
+
+
+async def run_file_action(
+    context: MythicContext,
+    action: str,
+    filename: str = "",
+    content: str = "",
+    file_path: str = "",
+    file_uuid: str = "",
+) -> FileResult:
+    _require_operation(context)
+    from mythicmcp.tools.files import (
+        _decode_base64_content,
+        _read_local_file,
+        download_file,
+        list_downloaded_files,
+        list_uploaded_files,
+        upload_file,
+    )
+
+    try:
+        if action == "upload":
+            if bool(content.strip()) == bool(file_path.strip()):
+                raise V2ToolError(
+                    "Specify exactly one of content or file_path for upload"
+                )
+            if file_path:
+                path = Path(file_path)
+                if path.stat().st_size > MAX_FILE_BYTES:
+                    raise V2ToolError("File exceeds the 25 MiB MCP upload limit")
+                raw = _read_local_file(file_path)
+                filename = filename.strip() or path.name
+            else:
+                raw = _decode_base64_content(content)
+                if len(raw) > MAX_FILE_BYTES:
+                    raise V2ToolError("File exceeds the 25 MiB MCP upload limit")
+            response = await upload_file(context.mythic, filename, raw)
+        elif action == "download":
+            response = await download_file(context.mythic, file_uuid)
+            if response.size_bytes > MAX_FILE_BYTES:
+                return FileResult(
+                    success=False,
+                    action=action,
+                    error="File exceeds the 25 MiB MCP download limit",
+                    data={
+                        "file_uuid": file_uuid,
+                        "filename": response.filename,
+                        "size_bytes": response.size_bytes,
+                    },
+                )
+        elif action == "list_uploaded":
+            response = await list_uploaded_files(context.mythic)
+        elif action == "list_downloaded":
+            response = await list_downloaded_files(context.mythic)
+        else:
+            raise V2ToolError(
+                "action must be upload, download, list_uploaded, or list_downloaded"
+            )
+        data = response.model_dump(mode="json")
+        return FileResult(success=bool(data.get("success", True)), action=action, data=data)
+    except V2ToolError:
+        raise
+    except Exception as exc:
+        raise V2ToolError(f"File action failed: {type(exc).__name__}") from exc
+
+
+TASK_OBSERVE_QUERY = """
+query V2ObserveTask(
+  $id: Int!,
+  $operation_id: Int!,
+  $after: Int!,
+  $limit: Int!
+) {
+  task(
+    where: {
+      id: {_eq: $id},
+      callback: {operation_id: {_eq: $operation_id}}
+    },
+    limit: 1
+  ) {
+    id display_id command_name status completed response_count
+    callback { id display_id }
+  }
+  response(
+    where: {task_id: {_eq: $id}, id: {_gt: $after}},
+    order_by: {id: asc},
+    limit: $limit
+  ) {
+    id sequence_number response_text is_error timestamp
+  }
+  custombrowser(
+    where: {deleted: {_eq: false}},
+    order_by: {name: asc}
+  ) {
+    name separator columns default_visible_columns
+  }
+}
+"""
+
+
+PAYLOAD_OBSERVE_QUERY = """
+query V2ObservePayload($uuid: String!, $operation_id: Int!) {
+  payload(
+    where: {uuid: {_eq: $uuid}, operation_id: {_eq: $operation_id}},
+    limit: 1
+  ) {
+    uuid build_phase build_message build_stdout build_stderr
+    filemetum { agent_file_id filename_utf8 complete }
+  }
+}
+"""
+
+
+EVENT_OBSERVE_QUERY = """
+query V2ObserveEvent($id: Int!, $operation_id: Int!) {
+  eventgroupinstance(
+    where: {id: {_eq: $id}, operation_id: {_eq: $operation_id}},
+    limit: 1
+  ) {
+    id operation_id status trigger created_at updated_at end_timestamp
+    current_order_step total_order_steps
+    eventstepinstances(order_by: {order: asc}) {
+      id status order stdout stderr
+    }
+  }
+}
+"""
+
+
+async def _observe_once(
+    context: MythicContext,
+    handle: str,
+    after: int,
+    limit: int,
+    structured_offset: int,
+    structured_limit: int,
+    text_cursor: str,
+    text_limit: int,
+) -> Observation:
+    from mythicmcp.tools.tasks import _decode_response_text
+
+    if ":" not in handle:
+        raise V2ToolError("handle must be task:<id>, payload:<uuid>, or event:<id>")
+    kind, raw_id = handle.split(":", 1)
+    operation_id = _require_operation(context)
+    if kind == "task":
+        try:
+            task_id = int(raw_id)
+        except ValueError as exc:
+            raise V2ToolError("Invalid task handle") from exc
+
+        text_continuation = None
+        if text_cursor:
+            try:
+                text_continuation = decode_text_cursor(text_cursor)
+            except TextCursorError as exc:
+                raise V2ToolError(str(exc)) from exc
+            if text_continuation.task_id != task_id:
+                raise V2ToolError(
+                    "Text cursor does not belong to the requested task"
+                )
+
+        result = await _gql(
+            context,
+            TASK_OBSERVE_QUERY,
+            {
+                "id": task_id,
+                "operation_id": operation_id,
+                "after": after,
+                "limit": limit + 1,
+            },
+        )
+        tasks = result.get("task", [])
+        task = tasks[0] if tasks else None
+        if not task:
+            raise V2ToolError("Task was not found")
+        rows = result.get("response", [])
+        outer_visible = rows[:limit]
+        visible = outer_visible
+        if text_continuation is not None:
+            visible = [
+                row
+                for row in outer_visible
+                if int(row.get("id") or 0) == text_continuation.response_id
+            ]
+            if not visible:
+                raise V2ToolError(
+                    "Text cursor response is not in the requested outer page; "
+                    "repeat the same after and limit values"
+                )
+
+        items = []
+        normalized_results = []
+        browser_definitions = result.get("custombrowser", [])
+        for row in visible:
+            response_id = int(row.get("id") or 0)
+            decoded_text = _decode_response_text(row.get("response_text", ""))
+            normalized = normalize_structured_output(
+                decoded_text,
+                response_id,
+                str(task.get("command_name") or ""),
+                browser_definitions,
+            )
+            item = {
+                "id": row.get("id"),
+                "cursor": row.get("id"),
+                "sequence_number": row.get("sequence_number"),
+                "response": decoded_text,
+                "is_error": bool(row.get("is_error")),
+                "timestamp": row.get("timestamp"),
+            }
+            if normalized is not None:
+                if text_continuation is not None:
+                    raise V2ToolError(
+                        "Text cursor does not reference plain-text output"
+                    )
+                item["response"] = (
+                    f"[structured {normalized['kind']} output normalized; "
+                    f"{normalized['raw_size_bytes']} raw bytes omitted]"
+                )
+                item["structured_kind"] = normalized["kind"]
+                item["raw_response_omitted"] = True
+                normalized_results.append(normalized)
+            elif (
+                text_continuation is not None
+                or len(decoded_text) > TEXT_PAGING_THRESHOLD_CHARS
+            ):
+                text_offset = (
+                    text_continuation.offset
+                    if text_continuation is not None
+                    else 0
+                )
+                try:
+                    text_content, text_page = page_text(
+                        decoded_text,
+                        task_id=task_id,
+                        response_id=response_id,
+                        offset=text_offset,
+                        limit=text_limit,
+                    )
+                except TextCursorError as exc:
+                    raise V2ToolError(str(exc)) from exc
+                item["response"] = text_content
+                item["text_paged"] = True
+                item["text_page"] = text_page
+            items.append(item)
+
+        merged_results = merge_structured_results(normalized_results)
+        paged_results = paginate_structured_results(
+            merged_results,
+            structured_offset,
+            structured_limit,
+        )
+        structured_results = [
+            StructuredResult.model_validate(item)
+            for item in paged_results
+        ]
+        next_cursor = (
+            int(outer_visible[-1].get("id") or after)
+            if len(rows) > limit and outer_visible
+            else None
+        )
+        return Observation(
+            handle=handle,
+            kind="task",
+            status=task.get("status", ""),
+            terminal=bool(task.get("completed")),
+            data=task,
+            items=items,
+            structured_results=structured_results,
+            next_cursor=next_cursor,
+        )
+    if kind == "payload":
+        result = await _gql(
+            context,
+            PAYLOAD_OBSERVE_QUERY,
+            {"uuid": raw_id, "operation_id": operation_id},
+        )
+        rows = result.get("payload", [])
+        if not rows:
+            raise V2ToolError("Payload was not found in the current operation")
+        payload = rows[0]
+        phase = payload.get("build_phase", "")
+        return Observation(
+            handle=handle,
+            kind="payload",
+            status=phase,
+            terminal=phase not in {"", "building"},
+            data=payload,
+        )
+    if kind in {"event", "eventgroupinstance"}:
+        try:
+            event_id = int(raw_id)
+        except ValueError as exc:
+            raise V2ToolError("Invalid event handle") from exc
+        result = await _gql(
+            context,
+            EVENT_OBSERVE_QUERY,
+            {"id": event_id, "operation_id": operation_id},
+        )
+        events = result.get("eventgroupinstance", [])
+        event = events[0] if events else None
+        if not event:
+            raise V2ToolError("Event instance was not found in the current operation")
+        status = str(event.get("status") or "")
+        terminal = status.lower() in {
+            "completed",
+            "complete",
+            "error",
+            "failed",
+            "cancelled",
+            "canceled",
+        }
+        steps = event.pop("eventstepinstances", []) or []
+        return Observation(
+            handle=handle,
+            kind="event",
+            status=status,
+            terminal=terminal,
+            data=event,
+            items=steps[:limit],
+        )
+    raise V2ToolError("Unsupported handle type")
+
+
+async def observe(
+    context: MythicContext,
+    handle: str,
+    after: int = 0,
+    limit: int = 100,
+    wait_seconds: int = 0,
+    structured_offset: int = 0,
+    structured_limit: int = DEFAULT_STRUCTURED_PAGE_SIZE,
+    text_cursor: str = "",
+    text_limit: int = DEFAULT_TEXT_PAGE_CHARS,
+) -> Observation:
+    if after < 0:
+        raise V2ToolError("after cannot be negative")
+    if limit < 1 or limit > 500:
+        raise V2ToolError("limit must be between 1 and 500")
+    if wait_seconds < 0 or wait_seconds > 30:
+        raise V2ToolError("wait_seconds must be between 0 and 30")
+    if structured_offset < 0:
+        raise V2ToolError("structured_offset cannot be negative")
+    if structured_limit < 1 or structured_limit > MAX_STRUCTURED_PAGE_SIZE:
+        raise V2ToolError(
+            f"structured_limit must be between 1 and {MAX_STRUCTURED_PAGE_SIZE}"
+        )
+    if text_limit < 1 or text_limit > MAX_TEXT_PAGE_CHARS:
+        raise V2ToolError(
+            f"text_limit must be between 1 and {MAX_TEXT_PAGE_CHARS}"
+        )
+    if text_cursor and not handle.startswith("task:"):
+        raise V2ToolError("text_cursor is only valid for task handles")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        result = await _observe_once(
+            context,
+            handle,
+            after,
+            limit,
+            structured_offset,
+            structured_limit,
+            text_cursor,
+            text_limit,
+        )
+        if (
+            result.terminal
+            or result.items
+            or result.structured_results
+            or time.monotonic() >= deadline
+        ):
+            return result
+        await asyncio.sleep(1)

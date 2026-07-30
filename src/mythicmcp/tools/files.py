@@ -200,8 +200,11 @@ async def _get_file_metadata(
     from mythic import mythic
 
     query = """
-    query GetFileMetadata($file_uuid: String!) {
-        filemeta(where: {agent_file_id: {_eq: $file_uuid}}) {
+    query GetFileMetadata($file_uuid: String!, $operation_id: Int!) {
+        filemeta(where: {
+            agent_file_id: {_eq: $file_uuid},
+            operation_id: {_eq: $operation_id}
+        }) {
             id
             agent_file_id
             filename_utf8
@@ -218,7 +221,10 @@ async def _get_file_metadata(
         result = await mythic.execute_custom_query(
             mythic=mythic_instance,
             query=query,
-            variables={"file_uuid": file_uuid},
+            variables={
+                "file_uuid": file_uuid,
+                "operation_id": mythic_instance.current_operation_id,
+            },
         )
 
         files = result.get("filemeta", [])

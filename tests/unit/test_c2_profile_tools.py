@@ -18,35 +18,6 @@ from mythicmcp.models import (
 )
 
 
-class TestC2ToolRegistration:
-    """Tests that all C2 profile tools are registered with MCP."""
-
-    C2_TOOLS = {
-        "core_list_c2_profiles",
-        "core_get_c2_profile_parameters",
-        "core_create_c2_instance",
-        "core_list_c2_instances",
-        "core_get_c2_instance",
-        "core_delete_c2_instance",
-    }
-
-    def test_all_c2_tools_registered(self):
-        from mythicmcp.server import mcp
-
-        registered = set(mcp._tool_manager._tools.keys())
-        missing = self.C2_TOOLS - registered
-        assert not missing, f"Missing C2 tools: {missing}"
-
-    def test_c2_tools_have_descriptions(self):
-        from mythicmcp.server import mcp
-
-        for tool_name in self.C2_TOOLS:
-            tool = mcp._tool_manager._tools.get(tool_name)
-            assert tool is not None, f"Tool '{tool_name}' not found"
-            assert tool.description, f"Tool '{tool_name}' has no description"
-            assert len(tool.description) > 10
-
-
 class TestC2ProfileModels:
     """Tests for C2 profile Pydantic response models."""
 

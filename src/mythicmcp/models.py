@@ -12,27 +12,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 
-# --- Plugin System Models ---
-
-
-class TaskStatus(str, Enum):
-    """Status of a Mythic task."""
-
-    PENDING = "pending"
-    PROCESSING = "processing"
-    COMPLETED = "completed"
-    ERROR = "error"
-    TIMEOUT = "timeout"
-
-
-class ExecuteTaskRequest(BaseModel):
-    """Request to execute an agent command."""
-
-    callback_id: int = Field(..., description="Target callback ID")
-    command_name: str = Field(..., description="Command to execute")
-    parameters: dict = Field(default_factory=dict, description="Command parameters")
-    timeout: int = Field(default=60, ge=30, le=300, description="Timeout in seconds")
-
 
 class TaskOutput(BaseModel):
     """Output from a task response."""
@@ -40,19 +19,6 @@ class TaskOutput(BaseModel):
     response_id: int
     response: str
     timestamp: str | None = None
-
-
-class ExecuteTaskResponse(BaseModel):
-    """Response from executing an agent command."""
-
-    task_id: int = Field(..., description="Mythic task ID")
-    task_display_id: int = Field(..., description="Mythic task display ID")
-    status: TaskStatus
-    command: str
-    agent_type: str
-    callback_id: int
-    output: list[TaskOutput] = Field(default_factory=list)
-    error: str | None = None
 
 
 class GetTaskOutputResponse(BaseModel):
@@ -281,77 +247,6 @@ class ListFileBrowserResponse(BaseModel):
         description="Timestamp when data was retrieved (ISO 8601 UTC)",
     )
 
-
-class PluginToolSuccessResponse(BaseModel):
-    """Successful plugin tool execution."""
-
-    success: bool = True
-    task_id: int = Field(description="Internal Mythic task ID")
-    task_display_id: int | None = Field(
-        default=None,
-        description="Operator-facing Mythic task display ID shown in the UI",
-    )
-    output: str
-    execution_time_ms: float
-
-
-class PluginToolErrorResponse(BaseModel):
-    """Failed plugin tool execution."""
-
-    success: bool = False
-    error: str
-    error_type: str  # "agent_mismatch", "callback_not_found", "execution_failed", "timeout"
-    callback_id: int | None = None
-    task_id: int | None = Field(
-        default=None,
-        description="Internal Mythic task ID if a task was created",
-    )
-    task_display_id: int | None = Field(
-        default=None,
-        description="Operator-facing Mythic task display ID if a task was created",
-    )
-
-
-class CallbackAgentInfo(BaseModel):
-    """Agent type information for a callback."""
-
-    callback_id: int
-    display_id: int
-    agent_type: str
-    active: bool
-
-
-# --- Plugin List Response ---
-
-
-class PluginInfo(BaseModel):
-    """Information about a loaded plugin."""
-
-    agent_name: str = Field(description="Agent identifier (e.g., 'apollo')")
-    agent_description: str = Field(description="Human-readable description")
-    tool_count: int = Field(description="Number of tools provided")
-    supported_os: list[str] = Field(description="Supported operating systems")
-
-
-class PluginLoadErrorInfo(BaseModel):
-    """Information about a plugin that failed to load."""
-
-    plugin_path: str = Field(description="Path or module that failed")
-    error: str = Field(description="Error message")
-
-
-class ListPluginsResponse(BaseModel):
-    """Response for core_list_plugins tool."""
-
-    plugins: list[PluginInfo] = Field(description="List of loaded plugins")
-    total_count: int = Field(description="Total number of loaded plugins")
-    load_errors: list[PluginLoadErrorInfo] = Field(
-        default_factory=list, description="Plugins that failed to load"
-    )
-    retrieved_at: datetime = Field(
-        default_factory=lambda: datetime.now(timezone.utc),
-        description="Timestamp when data was retrieved (ISO 8601 UTC)",
-    )
 
 
 def utc_now() -> datetime:
@@ -999,101 +894,6 @@ class DownloadPayloadErrorResponse(BaseModel):
 
 
 # --- Dynamic Agent Loading Models ---
-
-
-class AvailableAgentInfo(PluginInfo):
-    """Information about an agent available for dynamic loading."""
-
-    loaded: bool = Field(description="Whether agent tools are currently registered with MCP")
-
-
-class ListAvailableAgentsResponse(BaseModel):
-    """Response for list_available_agents tool."""
-
-    agents: list[AvailableAgentInfo] = Field(description="All available agents")
-    total_count: int = Field(description="Total number of available agents")
-    loaded_count: int = Field(description="Number of agents currently loaded")
-    load_errors: list[PluginLoadErrorInfo] = Field(
-        default_factory=list, description="Plugins that failed to load"
-    )
-    retrieved_at: datetime = Field(
-        default_factory=utc_now,
-        description="Timestamp when data was retrieved (ISO 8601 UTC)",
-    )
-
-
-class LoadAgentToolsResponse(BaseModel):
-    """Response for load_agent_tools tool (success case)."""
-
-    success: bool = Field(default=True, description="Whether load succeeded")
-    agent_name: str = Field(description="Agent that was loaded")
-    tools_loaded: int = Field(description="Number of tools registered")
-    tool_names: list[str] = Field(description="Names of registered tools")
-    retrieved_at: datetime = Field(
-        default_factory=utc_now,
-        description="Timestamp of operation (ISO 8601 UTC)",
-    )
-
-
-class AgentToolsErrorResponse(BaseModel):
-    """Error response for agent tool load/unload operations."""
-
-    success: bool = Field(default=False, description="Always false for errors")
-    error: str = Field(description="Error message")
-    error_type: str = Field(description="Error category: not_found, already_loaded, not_loaded")
-    agent_name: str = Field(description="Requested agent name")
-    retrieved_at: datetime = Field(
-        default_factory=utc_now,
-        description="Timestamp of operation (ISO 8601 UTC)",
-    )
-
-
-class UnloadAgentToolsResponse(BaseModel):
-    """Response for unload_agent_tools tool (success case)."""
-
-    success: bool = Field(default=True, description="Whether unload succeeded")
-    agent_name: str = Field(description="Agent that was unloaded")
-    tools_removed: int = Field(description="Number of tools removed")
-    retrieved_at: datetime = Field(
-        default_factory=utc_now,
-        description="Timestamp of operation (ISO 8601 UTC)",
-    )
-
-
-class DevReloadResponse(BaseModel):
-    """Response for dev_reload_runtime tool."""
-
-    success: bool = Field(default=True, description="Whether reload completed")
-    modules_reloaded: list[str] = Field(
-        default_factory=list,
-        description="Python modules reloaded in-place",
-    )
-    module_count: int = Field(description="Number of Python modules reloaded")
-    reloaded_agents: list[str] = Field(
-        default_factory=list,
-        description="Agent namespaces restored after plugin reload",
-    )
-    reloaded_tool_count: int = Field(
-        description="Number of agent tool handlers re-registered"
-    )
-    available_agents: int = Field(
-        description="Number of agent plugins available after reload"
-    )
-    plugin_load_errors: list[PluginLoadErrorInfo] = Field(
-        default_factory=list,
-        description="Plugin configs that failed to load during reload",
-    )
-    note: str = Field(
-        default=(
-            "Core tool schema additions still require the MythicMCP server "
-            "process to restart once."
-        ),
-        description="Reload caveat for development",
-    )
-    retrieved_at: datetime = Field(
-        default_factory=utc_now,
-        description="Timestamp of operation (ISO 8601 UTC)",
-    )
 
 
 # --- C2 Profile Management Models ---

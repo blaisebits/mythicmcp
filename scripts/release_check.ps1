@@ -73,11 +73,6 @@ if (-not [string]::IsNullOrWhiteSpace($existingRemoteTag)) {
 Step "Syncing dependencies from lockfile"
 Invoke-Native "uv" @("sync", "--locked", "--python", "3.11")
 
-Step "Clearing test-only environment overrides"
-Remove-Item Env:MYTHIC_HOTLOAD -ErrorAction SilentlyContinue
-Remove-Item Env:MYTHIC_AGENTS -ErrorAction SilentlyContinue
-Remove-Item Env:MYTHIC_DEV -ErrorAction SilentlyContinue
-
 Step "Running unit tests"
 Invoke-Native "uv" @("run", "python", "-m", "pytest", "tests/unit", "-q")
 
@@ -90,7 +85,7 @@ Remove-Item -Recurse -Force $wheelEnv -ErrorAction SilentlyContinue
 Invoke-Native "uv" ($UvPython + @("-m", "venv", $wheelEnv))
 $wheelPython = Join-Path $wheelEnv "Scripts\python.exe"
 Invoke-Native $wheelPython @("-m", "pip", "install", "--no-index", "--no-deps", "--find-links", "dist", "mythicmcp==$version")
-Invoke-Native $wheelPython @("-c", "import importlib.metadata as m, importlib.resources as r, mythicmcp; assert m.version('mythicmcp') == mythicmcp.__version__; b=r.files('mythicmcp')/'plugins'/'builtin'; assert (b/'apollo.yaml').is_file(); assert (b/'poseidon.yaml').is_file(); assert (b/'arachne.yaml').is_file(); print('installed wheel imports and bundled plugin configs are present')")
+Invoke-Native $wheelPython @("-c", "import importlib.metadata as m, importlib.resources as r, mythicmcp; assert m.version('mythicmcp') == mythicmcp.__version__; p=r.files('mythicmcp'); assert (p/'server.py').is_file(); assert (p/'capabilities.py').is_file(); assert (p/'v2_tools.py').is_file(); assert not (p/'plugins').is_dir(); print('installed wheel contains the static v0.2 server and no plugin package')")
 
 Step "Release preflight passed for $Tag"
 Write-Host "Next:"

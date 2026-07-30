@@ -42,7 +42,7 @@ def integration_config() -> IntegrationTestConfig:
 
 @pytest.fixture(scope="session")
 async def mythic_instance(integration_config: IntegrationTestConfig):
-    """Connect to Mythic server using config credentials.
+    """Connect to Mythic server using the configured user API token.
 
     Skips all tests if the Mythic server is unreachable.
     """
@@ -52,23 +52,13 @@ async def mythic_instance(integration_config: IntegrationTestConfig):
     host, port, ssl = _parse_server_url(config.server_url)
 
     try:
-        if config.api_token:
-            instance = await mythic.login(
-                server_ip=host,
-                server_port=port,
-                ssl=ssl,
-                apitoken=config.api_token,
-                timeout=config.timeout,
-            )
-        else:
-            instance = await mythic.login(
-                server_ip=host,
-                server_port=port,
-                ssl=ssl,
-                username=config.username,
-                password=config.password,
-                timeout=config.timeout,
-            )
+        instance = await mythic.login(
+            server_ip=host,
+            server_port=port,
+            ssl=ssl,
+            apitoken=config.api_token,
+            timeout=config.timeout,
+        )
     except Exception as e:
         pytest.skip(f"Mythic server unreachable: {e}")
 

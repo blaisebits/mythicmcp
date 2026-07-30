@@ -52,6 +52,7 @@ tests/lab_test_config.yaml
 *.local
 .mcp.json
 .local/
+.agents/AGENTS.md
 
 # Docker Codex harness
 .local/codex-docker-home/

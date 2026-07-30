@@ -18,19 +18,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 
 # Expected tools that MythicMCP should expose
 EXPECTED_TOOLS = {
-    "core_list_callbacks": "List all active callbacks in the operation",
-    "core_get_callback": "Get details for a specific callback by ID",
-    "core_get_operation": "Get current operation information",
-    "core_check_connection": "Verify Mythic server connectivity",
+    "mythic_status": "Verify Mythic authentication and show operation context",
+    "mythic_discover": "Progressively discover Mythic targets and capabilities",
+    "mythic_describe": "Describe one discovered capability",
+    "mythic_select_operation": "Select the Mythic operation",
+    "mythic_task": "Submit a discovered callback command",
+    "mythic_build": "Start a discovered payload build",
+    "mythic_c2": "Run a discovered C2-profile action",
+    "mythic_file": "Upload, download, or list operation files",
+    "mythic_service": "Run an executable consuming-service capability",
+    "mythic_observe": "Observe task, payload, or event handles",
 }
 
 
@@ -132,10 +133,11 @@ def verify_tools(actual_tools: dict[str, str], expected_tools: dict[str, str]) -
         print(f"\n[FAIL] Missing tools: {', '.join(sorted(missing_tools))}")
         all_passed = False
 
-    # Check for unexpected tools (informational only)
+    # Check for unexpected tools
     extra_tools = set(actual_tools.keys()) - set(expected_tools.keys())
     if extra_tools:
-        print(f"\n[INFO] Additional tools found: {', '.join(sorted(extra_tools))}")
+        print(f"\n[FAIL] Unexpected tools found: {', '.join(sorted(extra_tools))}")
+        all_passed = False
 
     # List all tools found
     print("\nTools discovered:")

@@ -58,11 +58,6 @@ fi
 step "Syncing dependencies from lockfile"
 uv sync --locked --python 3.11
 
-step "Clearing test-only environment overrides"
-unset MYTHIC_HOTLOAD
-unset MYTHIC_AGENTS
-unset MYTHIC_DEV
-
 step "Running unit tests"
 uv run python -m pytest tests/unit -q
 
@@ -81,10 +76,11 @@ import importlib.resources as resources
 import mythicmcp
 
 assert metadata.version("mythicmcp") == mythicmcp.__version__
-builtin = resources.files("mythicmcp") / "plugins" / "builtin"
-for name in ("apollo.yaml", "poseidon.yaml", "arachne.yaml"):
-    assert (builtin / name).is_file(), f"missing bundled plugin config: {name}"
-print("installed wheel imports and bundled plugin configs are present")
+package = resources.files("mythicmcp")
+for name in ("server.py", "capabilities.py", "v2_tools.py"):
+    assert (package / name).is_file(), f"missing v0.2 module: {name}"
+assert not (package / "plugins").is_dir()
+print("installed wheel contains the static v0.2 server and no plugin package")
 PY
 
 step "Release preflight passed for ${TAG}"

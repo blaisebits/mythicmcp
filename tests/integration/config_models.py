@@ -14,21 +14,8 @@ class MythicConnectionConfig(BaseModel):
     """Mythic server connection configuration."""
 
     server_url: str
-    api_token: str | None = None
-    username: str | None = None
-    password: str | None = None
+    api_token: str
     timeout: int = 30
-
-    @model_validator(mode="after")
-    def validate_auth(self) -> MythicConnectionConfig:
-        has_token = self.api_token is not None
-        has_creds = self.username is not None and self.password is not None
-        if not has_token and not has_creds:
-            raise ValueError(
-                "Either 'api_token' or both 'username' and 'password' must be provided"
-            )
-        return self
-
 
 class TimeoutConfig(BaseModel):
     """Timeout defaults for test phases."""

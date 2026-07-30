@@ -9,10 +9,7 @@ mythic:
   # Mythic server URL (include scheme and port)
   server_url: "https://MYTHIC_IP:7443"
 
-  # Authentication: provide EITHER api_token OR username+password
   api_token: "eyJ..."
-  # username: "mythic_admin"
-  # password: "your_password_here"
 
   # Connection timeout in seconds (default: 30)
   timeout: 30

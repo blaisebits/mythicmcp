@@ -54,8 +54,8 @@ $Runner = Join-Path $PSScriptRoot "run-codex-manual.ps1"
 $OperationStep = ""
 if ($OperationId) {
   $OperationStep = @"
-3. Call `core_set_operation(operation_id=$OperationId)`.
-4. Call `core_list_callbacks`.
+3. Call `mythic_select_operation(operation_id=$OperationId)`.
+4. Call `mythic_discover(scope="targets", target_type="callback")`.
 "@
 }
 
@@ -64,8 +64,8 @@ You are validating the MythicMCP MCP server mounted from `/workspace`.
 
 Use the `mythicmcp-dev` MCP server tools.
 
-1. Call `core_check_connection`.
-2. Call `list_available_agents`.
+1. Call `mythic_status`.
+2. Call `mythic_discover(scope="target_types")`.
 $OperationStep
 Reply with a short report showing the results of each tool call.
 "@

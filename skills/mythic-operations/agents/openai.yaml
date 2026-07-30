@@ -1,0 +1,7 @@
+interface:
+  display_name: "Mythic Operations"
+  short_description: "Discover and execute Mythic capabilities safely"
+  default_prompt: "Use $mythic-operations to inspect Mythic and carry out this operation through the discovery workflow."
+
+policy:
+  allow_implicit_invocation: true

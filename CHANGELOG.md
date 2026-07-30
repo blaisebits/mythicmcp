@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - Unreleased
+
+Breaking redesign of the MCP surface.
+
+### Added
+
+- Progressive live discovery for callbacks, payload types, C2 profiles, and consuming services
+- Capability descriptions with normalized schemas, parameter groups, and dynamic value resolution
+- Semantic task, payload-build, C2, file, service, and observation executors
+- `mythic_observe` normalizes recognized CustomBrowser, file-browser, and process-list responses losslessly, pages structured results, and exposes response-specific continuation cursors for large plain-text output
+- API-token validation and explicit current-operation boundary checks
+- `mythic-operations` agent skill and read-only live v0.2 probe
+
+### Changed
+
+- Replaced the generated tool catalog with exactly ten stable MCP tools
+- Required a Mythic user API token; username/password login is no longer supported
+- Updated release and Docker smoke checks for the static surface
+
+### Removed
+
+- Python/YAML plugin loading, bundled agent plugins, hot-loading, and preload environment variables
+- Plugin-only `makefun` and runtime PyYAML dependencies
+
 ## [0.1.0] - 2026-05-27
 
 Initial public release.
