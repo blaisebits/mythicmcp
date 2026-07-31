@@ -86,6 +86,36 @@ async def test_task_observation_filters_by_callback_operation() -> None:
     assert query.await_args.kwargs["variables"]["operation_id"] == 44
     assert "callback: {operation_id:" in query.await_args.kwargs["query"]
 
+@pytest.mark.asyncio
+async def test_payload_observation_omits_secret_bearing_build_logs() -> None:
+    query = AsyncMock(
+        return_value={
+            "payload": [
+                {
+                    "uuid": "payload-uuid",
+                    "build_phase": "success",
+                    "filemetum": {
+                        "agent_file_id": "file-uuid",
+                        "filename_utf8": "agent",
+                        "complete": True,
+                    },
+                }
+            ]
+        }
+    )
+    with patch("mythic.mythic.execute_custom_query", query):
+        result = await observe(_context(), "payload:payload-uuid")
+
+    graphql = query.await_args.kwargs["query"]
+    assert "build_message" not in graphql
+    assert "build_stdout" not in graphql
+    assert "build_stderr" not in graphql
+    assert result.terminal
+    assert result.data["build_diagnostics_omitted"] is True
+    assert "build_stdout" not in result.data
+    assert "build_stderr" not in result.data
+
+
 
 @pytest.mark.asyncio
 async def test_c2_host_file_rejects_file_from_other_operation() -> None:
@@ -121,6 +151,8 @@ async def test_c2_host_file_rejects_file_from_other_operation() -> None:
             )
 
     assert query.await_count == 1
+    assert ") { id }" in query.await_args.args[1]
+    assert "display_id" not in query.await_args.args[1]
 
 
 @pytest.mark.asyncio

@@ -281,10 +281,10 @@ def _build_execution_notes(argument_mode: str) -> str:
     """Build short execution guidance for the command."""
     if argument_mode == "json_object":
         return (
-            "Usage may look CLI-style, but execution should pass a JSON object "
-            "string keyed by parameter `name` values. Prefer "
-            "`execution_usage` over `usage`; `example_arguments` should match "
-            "it and only needs real target values swapped in."
+            "Usage may look CLI-style, but mythic_task requires an object keyed "
+            "by parameter `name` values. MythicMCP validates and serializes the "
+            "object for Mythic's dictionary parser. Prefer `execution_usage` "
+            "over `usage`; only real target values need to be changed."
         )
 
     return (

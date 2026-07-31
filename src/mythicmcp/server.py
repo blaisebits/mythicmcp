@@ -165,9 +165,11 @@ async def mythic_task(
     """Submit a discovered callback command and return a task handle.
 
     Call mythic_describe first. Pass raw text for CLI commands or an object for
-    structured commands. Use parameter_group when the description contains
-    multiple parameter groups. This tool does not wait for task completion;
-    pass its `task:<id>` handle to mythic_observe.
+    structured commands. Do not JSON-encode objects; MythicMCP selects Mythic's
+    string or dictionary parser from the described input schema. Use
+    parameter_group when the description contains multiple parameter groups.
+    This tool does not wait for task completion; pass its `task:<id>` handle to
+    mythic_observe.
     """
     try:
         return await create_task(
@@ -193,6 +195,8 @@ async def mythic_build(
     Call mythic_describe first to obtain OS, C2, command, and build-parameter
     requirements. This tool returns immediately; pass the `payload:<uuid>`
     handle to mythic_observe.
+    Provide exactly one of inline `c2_profiles` or discovered saved
+    `c2_instances`; saved values are resolved in the current operation.
     """
     try:
         return await create_build(_context(ctx), capability_id, arguments)
@@ -211,6 +215,8 @@ async def mythic_c2(
     Supported actions are discovered from MythicMCP's fixed, verified C2
     vocabulary. Payload-based actions verify the payload belongs to the current
     operation and uses the selected profile.
+    The `save-instance` capability creates or updates operation-scoped reusable
+    C2 settings without returning their saved values.
     """
     try:
         return await run_c2_action(_context(ctx), capability_id, arguments)
@@ -287,8 +293,10 @@ async def mythic_observe(
     `next_text_cursor` with the same outer `after` and `limit`. Exhaust all text
     and structured continuations before advancing `after=next_cursor`.
     `text_limit` defaults to 8192 characters and accepts up to 65536. Small and
-    unrecognized responses remain inline. Optional waiting is capped at 30
-    seconds.
+    unrecognized responses remain inline. Payload observations intentionally
+    omit build messages, stdout, and stderr because Mythic build logs can
+    contain generated credentials and resolved C2 configuration. Optional
+    waiting is capped at 30 seconds.
     """
     try:
         return await observe(

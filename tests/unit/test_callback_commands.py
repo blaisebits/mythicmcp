@@ -318,7 +318,8 @@ class TestGetCallbackCommand:
             assert result.command.execution_usage == '{"query":"SELECT * FROM Win32_OperatingSystem"}'
             assert result.command.example_arguments == '{"query":"SELECT * FROM Win32_OperatingSystem"}'
             assert result.command.zero_arg_example is None
-            assert "JSON object string" in result.command.execution_notes
+            assert "requires an object" in result.command.execution_notes
+            assert "dictionary parser" in result.command.execution_notes
             assert "execution_usage" in result.command.execution_notes
             assert [p.cli_name for p in result.command.parameters] == [
                 "query",

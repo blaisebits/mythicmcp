@@ -83,6 +83,8 @@ For task handles, consume every structured `next_offset` and large-text `next_te
 
 Capability IDs are opaque. Mutation tools describe the capability again before execution, preventing stale or fabricated bindings from bypassing current Mythic metadata.
 
+Reusable C2 instances are discovered beneath their C2 profile. Describe and execute the profile's `save-instance` capability to create or update one, then pass its opaque instance ID through a payload build's `c2_instances` mode. Saved parameter values remain server-side and are resolved only inside the selected operation immediately before the build.
+
 More detail:
 
 - [Discovery hierarchy](./docs/discovery-hierarchy.md)

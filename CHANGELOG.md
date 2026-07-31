@@ -11,12 +11,15 @@ Breaking redesign of the MCP surface.
 - Progressive live discovery for callbacks, payload types, C2 profiles, and consuming services
 - Capability descriptions with normalized schemas, parameter groups, and dynamic value resolution
 - Semantic task, payload-build, C2, file, service, and observation executors
+- Operation-scoped reusable C2 instance discovery, live-schema saving, and opaque saved-instance references for payload builds
 - `mythic_observe` normalizes recognized CustomBrowser, file-browser, and process-list responses losslessly, pages structured results, and exposes response-specific continuation cursors for large plain-text output
 - API-token validation and explicit current-operation boundary checks
 - `mythic-operations` agent skill and read-only live v0.2 probe
 
 ### Changed
 
+- Route raw and structured callback arguments through Mythic's string and dictionary parsers respectively
+- Omit free-form payload build logs from observations because they can expose generated credentials and resolved C2 configuration
 - Replaced the generated tool catalog with exactly ten stable MCP tools
 - Required a Mythic user API token; username/password login is no longer supported
 - Updated release and Docker smoke checks for the static surface

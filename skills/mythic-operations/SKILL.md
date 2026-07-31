@@ -54,6 +54,8 @@ Call `mythic_task` with the described callback-command capability.
 
 - Pass a string for raw CLI-style arguments.
 - Pass an object for structured command arguments.
+- Do not JSON-encode structured arguments or supply Mythic's `tasking_location`;
+  MythicMCP selects the string or dictionary parser from the described schema.
 - Pass `parameter_group` when the schema contains multiple groups.
 - Pass Mythic file UUIDs in `files` only when the schema expects files.
 - Pass `token_id` only when explicitly needed.
@@ -64,11 +66,20 @@ The result is a `task:<id>` handle. Task submission is asynchronous.
 
 Call `mythic_build` with a described payload-build capability and an arguments object matching its schema. `build_parameters` may be an object keyed by parameter name. The result is a `payload:<uuid>` handle.
 
+Provide exactly one C2 input mode:
+
+- `c2_profiles` supplies an inline profile name and parameter object.
+- `c2_instances` supplies opaque saved-instance IDs discovered beneath a compatible `c2_profile` target.
+
+Saved instances are resolved again inside the current operation immediately before the build. Never construct or alter an instance ID, and do not send both C2 input modes.
+
 Do not invent C2 or build parameters. Use the values and constraints returned by `mythic_describe`.
 
 ### C2 Actions
 
 Call `mythic_c2` only for a described executable C2 capability. Supported actions are fixed and allowlisted by the server.
+
+To create or update reusable C2 settings, discover the selected profile's capabilities, describe `save-instance`, and pass its live parameter schema to `mythic_c2`. Re-discover that profile afterward and retain the returned opaque `c2_instance` ID for payload builds. Saved values are operation-scoped and intentionally omitted from discovery responses.
 
 Payload-based actions require a payload UUID. The server verifies that the payload belongs to the current operation and uses the selected profile.
 
@@ -102,6 +113,11 @@ Consume every non-null structured `next_offset` by repeating the same outer `aft
 Small plain-text responses remain inline. A large plain-text item has `text_paged=true`, contains one exact character window in `response`, and provides `text_page.next_text_cursor`, character/byte counts, remaining characters, and a full-content SHA-256. Consume each non-null text cursor by repeating the same task handle and outer `after`/`limit` with `text_cursor` set to that value. A continuation call returns only the selected response row, so retain unrelated outer items and the outer `next_cursor` from the initial page. Keep `text_limit` bounded (8192 by default, up to 65536); pages prefer newline boundaries and concatenate exactly. Exhaust every structured and text continuation for the outer page before advancing `after=next_cursor`. Use `wait_seconds` only for short polling; it is capped at 30 seconds.
 
 Stop polling when `terminal=true`. Report status, errors, and relevant output without leaking credentials or unrelated operation data.
+
+Payload observations intentionally omit Mythic build messages, stdout, and
+stderr because those free-form logs can contain generated credentials and
+resolved C2 values. Use the returned phase and artifact metadata to determine
+whether a build completed.
 
 ## Safety
 

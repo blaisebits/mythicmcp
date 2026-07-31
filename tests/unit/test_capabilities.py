@@ -185,6 +185,13 @@ async def test_describes_callback_command_as_create_task_binding():
     assert result.graphql.field == "createTask"
     assert result.input_schema["required"] == ["path"]
     assert result.input_schema["x-mythic-parameter-group"] == "Default"
+    path_schema = result.input_schema["properties"]["path"]
+    assert path_schema["x-mythic-cli-name"] == "path"
+    assert path_schema["x-mythic-display-name"] == "Path"
+    assert result.metadata["input_mode"] == "structured_object"
+    assert result.metadata["parser_mode"] == "dictionary"
+    assert result.metadata["example_input"] == {"path": r"C:\Windows\win.ini"}
+    assert result.graphql.arguments["tasking_location"] == "$derived_tasking_location"
 
 
 @pytest.mark.asyncio

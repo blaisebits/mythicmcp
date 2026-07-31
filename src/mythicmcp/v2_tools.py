@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from mythic import mythic
 
 from mythicmcp.capabilities import (
+    capability_id as make_capability_id,
     CapabilityDescription,
     DiscoveryResponse,
     describe,
@@ -239,14 +242,14 @@ def _serialize_task_arguments(
     detail: CapabilityDescription,
     arguments: str | dict[str, Any],
     parameter_group: str,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, str]:
     schema = detail.input_schema
     if schema.get("type") == "string":
         if not isinstance(arguments, str):
             raise V2ToolError("This command requires raw string arguments")
         if parameter_group:
             raise V2ToolError("CLI commands do not accept parameter_group")
-        return arguments, None
+        return arguments, None, "command_line"
     if not isinstance(arguments, dict):
         raise V2ToolError("This command requires structured object arguments")
 
@@ -282,7 +285,11 @@ def _serialize_task_arguments(
         raise V2ToolError(
             f"Missing required command arguments: {', '.join(missing)}"
         )
-    return json.dumps(arguments, separators=(",", ":")), parameter_group or None
+    return (
+        json.dumps(arguments, separators=(",", ":")),
+        parameter_group or None,
+        "mcp",
+    )
 
 async def create_task(
     context: MythicContext,
@@ -296,7 +303,7 @@ async def create_task(
     detail = await describe_capability(context, capability_id)
     if detail.kind != "callback_command" or not detail.executable:
         raise V2ToolError("capability_id is not an executable callback command")
-    params, selected_group = _serialize_task_arguments(
+    params, selected_group, tasking_location = _serialize_task_arguments(
         detail, arguments, parameter_group
     )
     callback_display_id = int(detail.metadata.get("callback_display_id") or 0)
@@ -310,6 +317,7 @@ async def create_task(
           $command: String!,
           $payload_type: String,
           $params: String!,
+          $tasking_location: String!,
           $parameter_group_name: String,
           $files: [String],
           $token_id: Int
@@ -319,6 +327,7 @@ async def create_task(
             command: $command,
             payload_type: $payload_type,
             params: $params,
+            tasking_location: $tasking_location,
             parameter_group_name: $parameter_group_name,
             files: $files,
             token_id: $token_id
@@ -335,6 +344,7 @@ async def create_task(
             "command": detail.name,
             "payload_type": detail.metadata.get("source") or None,
             "params": params,
+            "tasking_location": tasking_location,
             "parameter_group_name": selected_group,
             "files": files or None,
             "token_id": token_id,
@@ -352,6 +362,112 @@ async def create_task(
         display_id=created.get("display_id"),
         message="Task submitted; use mythic_observe for status and output.",
     )
+
+
+def _validate_schema_value(
+    name: str,
+    value: Any,
+    schema: dict[str, Any],
+) -> None:
+    """Validate the JSON Schema subset emitted by capability discovery."""
+    expected = schema.get("type")
+    valid = True
+    if expected == "string":
+        valid = isinstance(value, str)
+    elif expected == "integer":
+        valid = isinstance(value, int) and not isinstance(value, bool)
+    elif expected == "number":
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif expected == "boolean":
+        valid = isinstance(value, bool)
+    elif expected == "array":
+        valid = isinstance(value, list)
+    elif expected == "object":
+        valid = isinstance(value, dict)
+    if not valid:
+        raise V2ToolError(f"{name} must be of type {expected}")
+
+    choices = schema.get("enum") or []
+    if choices and value not in choices:
+        raise V2ToolError(f"{name} is not one of the allowed values")
+    if isinstance(value, str):
+        minimum = schema.get("minLength")
+        maximum = schema.get("maxLength")
+        if isinstance(minimum, int) and len(value) < minimum:
+            raise V2ToolError(f"{name} is too short")
+        if isinstance(maximum, int) and len(value) > maximum:
+            raise V2ToolError(f"{name} is too long")
+        pattern = schema.get("pattern")
+        if pattern:
+            try:
+                if re.search(str(pattern), value) is None:
+                    raise V2ToolError(f"{name} does not match the required format")
+            except re.error as exc:
+                raise V2ToolError(f"{name} has an invalid server-side pattern") from exc
+    if isinstance(value, list):
+        minimum_items = schema.get("minItems")
+        if isinstance(minimum_items, int) and len(value) < minimum_items:
+            raise V2ToolError(f"{name} does not contain enough items")
+        item_schema = schema.get("items") or {}
+        for index, item in enumerate(value):
+            _validate_schema_value(f"{name}[{index}]", item, item_schema)
+    if isinstance(value, dict):
+        properties = schema.get("properties") or {}
+        if schema.get("additionalProperties") is False:
+            unknown = sorted(set(value) - set(properties))
+            if unknown:
+                raise V2ToolError(
+                    f"Unknown {name} fields: {', '.join(unknown)}"
+                )
+        missing = sorted(set(schema.get("required") or []) - set(value))
+        if missing:
+            raise V2ToolError(
+                f"Missing required {name} fields: {', '.join(missing)}"
+            )
+        for child_name, child_value in value.items():
+            child_schema = properties.get(child_name)
+            if child_schema:
+                _validate_schema_value(
+                    f"{name}.{child_name}", child_value, child_schema
+                )
+
+
+def _parse_c2_instance_id(instance_id: str) -> tuple[str, str]:
+    parsed = urlparse(instance_id)
+    parts = [
+        unquote(parsed.netloc),
+        *[unquote(part) for part in parsed.path.split("/") if part],
+    ]
+    if (
+        parsed.scheme != "mythic"
+        or len(parts) != 4
+        or parts[0] != "c2-profile"
+        or parts[2] != "instance"
+        or not parts[1]
+        or not parts[3]
+    ):
+        raise V2ToolError("instance_id is not a saved C2 instance identifier")
+    return parts[1], parts[3]
+
+
+def _validate_c2_cardinality(
+    detail: CapabilityDescription,
+    profile_names: list[str],
+) -> None:
+    if (
+        len(profile_names) > 1
+        and not detail.metadata.get("supports_multiple_c2_in_build", False)
+    ):
+        raise V2ToolError("This payload type supports only one C2 entry")
+    if (
+        len(profile_names) != len(set(profile_names))
+        and not detail.metadata.get(
+            "supports_multiple_c2_instances_in_build", False
+        )
+    ):
+        raise V2ToolError(
+            "This payload type supports only one instance of each C2 profile"
+        )
 
 
 def _validate_payload_arguments(
@@ -412,8 +528,36 @@ def _validate_payload_arguments(
             f"{', '.join(invalid_commands)}"
         )
 
-    c2_profiles = arguments.get("c2_profiles")
+    has_inline_profiles = "c2_profiles" in arguments
+    has_saved_instances = "c2_instances" in arguments
+    if has_inline_profiles == has_saved_instances:
+        raise V2ToolError(
+            "Provide exactly one of c2_profiles or c2_instances"
+        )
     allowed_profiles = set(detail.metadata.get("compatible_c2_profiles") or [])
+    if has_saved_instances:
+        saved_instances = arguments.get("c2_instances")
+        if not isinstance(saved_instances, list) or not saved_instances:
+            raise V2ToolError("c2_instances must be a non-empty array")
+        saved_profiles: list[str] = []
+        for entry in saved_instances:
+            if not isinstance(entry, dict) or set(entry) != {"instance_id"}:
+                raise V2ToolError(
+                    "Each c2_instances entry requires only instance_id"
+                )
+            instance_id = entry.get("instance_id")
+            if not isinstance(instance_id, str):
+                raise V2ToolError("instance_id must be a string")
+            profile_name, _ = _parse_c2_instance_id(instance_id)
+            if profile_name not in allowed_profiles:
+                raise V2ToolError(
+                    f"C2 profile '{profile_name}' is not compatible"
+                )
+            saved_profiles.append(profile_name)
+        _validate_c2_cardinality(detail, saved_profiles)
+        return
+
+    c2_profiles = arguments.get("c2_profiles")
     profile_schemas = (
         (properties.get("c2_profiles") or {}).get("items") or {}
     ).get("oneOf") or []
@@ -475,6 +619,118 @@ def _validate_payload_arguments(
                 f"Missing required parameters for C2 profile "
                 f"'{entry['c2_profile']}': {', '.join(missing_parameters)}"
             )
+        for parameter_name, parameter_value in parameter_values.items():
+            _validate_schema_value(
+                f"c2_profile_parameters.{parameter_name}",
+                parameter_value,
+                parameter_properties[parameter_name],
+            )
+    _validate_c2_cardinality(
+        detail, [entry["c2_profile"] for entry in c2_profiles]
+    )
+
+SAVED_C2_INSTANCE_QUERY = """
+query ResolveSavedC2Instance(
+  $operation_id: Int!,
+  $profile_name: String!,
+  $instance_name: String!
+) {
+  c2profileparametersinstance(
+    where: {
+      operation_id: {_eq: $operation_id},
+      instance_name: {_eq: $instance_name},
+      c2profile: {name: {_eq: $profile_name}, deleted: {_eq: false}},
+      c2profileparameter: {deleted: {_eq: false}}
+    },
+    order_by: {c2_profile_parameters_id: asc}
+  ) {
+    value
+    c2profileparameter { name parameter_type }
+  }
+}
+"""
+
+
+def _coerce_saved_c2_value(parameter_type: str, value: Any) -> Any:
+    normalized = parameter_type.lower().replace("_", "").replace("-", "")
+    if normalized in {
+        "array",
+        "choosemultiple",
+        "typedarray",
+        "filemultiple",
+        "dictionary",
+    }:
+        if not isinstance(value, str):
+            return value
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError) as exc:
+            raise V2ToolError("Saved C2 instance contains an invalid value") from exc
+        expected = dict if normalized == "dictionary" else list
+        if not isinstance(parsed, expected):
+            raise V2ToolError("Saved C2 instance contains an invalid value")
+        return parsed
+    if normalized in {"boolean", "bool"}:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.lower() in {"true", "false"}:
+            return value.lower() == "true"
+        raise V2ToolError("Saved C2 instance contains an invalid Boolean")
+    if normalized in {"number", "integer"}:
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise V2ToolError("Saved C2 instance contains an invalid Number") from exc
+    return value
+
+
+async def _resolve_saved_c2_instances(
+    context: MythicContext,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    saved_instances = arguments.get("c2_instances")
+    if saved_instances is None:
+        return arguments
+    operation_id = _require_operation(context)
+    resolved_profiles: list[dict[str, Any]] = []
+    for reference in saved_instances:
+        profile_name, instance_name = _parse_c2_instance_id(
+            reference["instance_id"]
+        )
+        result = await _gql(
+            context,
+            SAVED_C2_INSTANCE_QUERY,
+            {
+                "operation_id": operation_id,
+                "profile_name": profile_name,
+                "instance_name": instance_name,
+            },
+        )
+        rows = result.get("c2profileparametersinstance", [])
+        if not rows:
+            raise V2ToolError(
+                "Saved C2 instance was not found in the current operation"
+            )
+        parameters: dict[str, Any] = {}
+        for row in rows:
+            parameter = row.get("c2profileparameter") or {}
+            parameter_name = parameter.get("name")
+            if parameter_name:
+                parameters[parameter_name] = _coerce_saved_c2_value(
+                    str(parameter.get("parameter_type") or "String"),
+                    row.get("value"),
+                )
+        resolved_profiles.append(
+            {
+                "c2_profile": profile_name,
+                "c2_profile_parameters": parameters,
+            }
+        )
+    resolved = dict(arguments)
+    resolved.pop("c2_instances", None)
+    resolved["c2_profiles"] = resolved_profiles
+    return resolved
+
 
 def _normalize_payload_definition(
     payload_type: str,
@@ -503,7 +759,8 @@ async def create_build(
     if detail.kind != "payload_build" or not detail.executable:
         raise V2ToolError("capability_id is not an executable payload build")
     _validate_payload_arguments(detail, arguments)
-    definition = _normalize_payload_definition(detail.target_id, arguments)
+    resolved_arguments = await _resolve_saved_c2_instances(context, arguments)
+    definition = _normalize_payload_definition(detail.target_id, resolved_arguments)
     result = await _gql(
         context,
         """
@@ -586,7 +843,7 @@ async def _verify_file_scope(
               operation_id: {_eq: $operation_id}
             },
             limit: 1
-          ) { id display_id }
+          ) { id }
         }
         """,
         {"file_uuid": file_uuid, "operation_id": operation_id},
@@ -596,6 +853,19 @@ async def _verify_file_scope(
 
 
 C2_DOCUMENTS = {
+    "create_c2_instance": """
+      mutation V2SaveC2Instance(
+        $instance_name: String!,
+        $c2_instance: String!,
+        $c2profile_id: Int!
+      ) {
+        create_c2_instance(
+          instance_name: $instance_name,
+          c2_instance: $c2_instance,
+          c2profile_id: $c2profile_id
+        ) { status error }
+      }
+    """,
     "startStopProfile": """
       mutation V2StartStop($id: Int!, $action: String) {
         startStopProfile(id: $id, action: $action) {
@@ -659,6 +929,18 @@ async def run_c2_action(
     variables = dict(arguments)
     if field == "startStopProfile":
         variables["id"] = int(detail.metadata["c2_profile_id"])
+    elif field == "create_c2_instance":
+        _require_operation(context)
+        _validate_schema_value("arguments", arguments, detail.input_schema)
+        instance_name = str(arguments["instance_name"]).strip()
+        if not instance_name:
+            raise V2ToolError("instance_name must not be blank")
+        parameters = arguments["c2_profile_parameters"]
+        variables = {
+            "instance_name": instance_name,
+            "c2_instance": json.dumps(parameters, separators=(",", ":")),
+            "c2profile_id": int(detail.metadata["c2_profile_id"]),
+        }
     elif field == "c2HostFile":
         await _verify_file_scope(
             context, str(arguments.get("file_uuid") or "")
@@ -679,12 +961,22 @@ async def run_c2_action(
     error = (
         "" if status == "success" else "Mythic C2 action failed"
     )
+    output = action_result.get("output")
+    if field == "create_c2_instance" and status == "success":
+        output = {
+            "instance_id": make_capability_id(
+                "c2-profile", detail.target_id, "instance", instance_name
+            ),
+            "instance_name": instance_name,
+            "c2_profile": detail.target_id,
+        }
+
     return ImmediateResult(
         success=status == "success",
         capability_id=capability_id,
         status=status,
         error=error,
-        output=action_result.get("output"),
+        output=output,
     )
 
 
@@ -833,7 +1125,7 @@ query V2ObservePayload($uuid: String!, $operation_id: Int!) {
     where: {uuid: {_eq: $uuid}, operation_id: {_eq: $operation_id}},
     limit: 1
   ) {
-    uuid build_phase build_message build_stdout build_stderr
+    uuid build_phase
     filemetum { agent_file_id filename_utf8 complete }
   }
 }
@@ -1010,6 +1302,11 @@ async def _observe_once(
             raise V2ToolError("Payload was not found in the current operation")
         payload = rows[0]
         phase = payload.get("build_phase", "")
+        payload["build_diagnostics_omitted"] = True
+        payload["build_diagnostics_omitted_reason"] = (
+            "Mythic build logs can contain generated credentials and resolved "
+            "C2 configuration"
+        )
         return Observation(
             handle=handle,
             kind="payload",

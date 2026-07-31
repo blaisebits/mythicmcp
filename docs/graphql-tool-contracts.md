@@ -28,7 +28,7 @@ Live queries use:
 
 - `callback` and `callback.loadedcommands.command`
 - `payloadtype`, `buildparameters`, and `payloadtypec2profiles`
-- `c2profile` and `c2profileparameters`
+- `c2profile`, `c2profileparameters`, and current-operation `c2profileparametersinstance` rows
 - `consuming_container` and subscriptions
 
 ```python
@@ -60,7 +60,7 @@ mythic_task(
 ) -> ExecutionHandle
 ```
 
-The callback and loaded command are revalidated in the current operation, then tasking calls `createTask`. Structured arguments are JSON-encoded once. The tool returns `task:<internal-id>` without waiting.
+The callback and loaded command are revalidated in the current operation, then tasking calls `createTask`. Raw string arguments use `tasking_location="command_line"` so Mythic invokes the command's string parser. Structured objects are JSON-encoded once and use `tasking_location="mcp"` so Mythic invokes the command's dictionary parser. The parser location is derived internally and is not caller-controlled. The tool returns `task:<internal-id>` without waiting.
 
 ## Build
 
@@ -72,6 +72,10 @@ mythic_build(
 ```
 
 The payload type is re-described. A dictionary-form `build_parameters` value is normalized to Mythic's name/value list. The complete payload definition is serialized once and passed to `createPayload(payloadDefinition: String!)`.
+
+Arguments provide exactly one C2 mode: inline `c2_profiles`, or `c2_instances` containing opaque IDs returned by C2-profile capability discovery. Saved-instance IDs are decoded and revalidated against the selected operation and payload compatibility immediately before submission. Mythic stores instances as parameter rows, so the server converts their saved values back to the live parameter types and expands them into the inline `c2_profiles` representation required by `createPayload`.
+
+Payload-type flags restricting multiple profiles or multiple instances of the same profile are enforced for both modes.
 
 The tool returns `payload:<uuid>` without waiting.
 
@@ -88,12 +92,15 @@ Allowlisted fields:
 
 | Action | GraphQL field |
 |---|---|
+| Save reusable instance | `create_c2_instance` |
 | Start/stop | `startStopProfile` |
 | Host/remove file | `c2HostFile` |
 | Configuration check | `config_check` |
 | Redirect rules | `redirect_rules` |
 | Indicators | `c2GetIOC` |
 | Sample message | `c2SampleMessage` |
+
+`save-instance` derives its schema from live C2 parameters and calls Mythic's synchronous upsert action. Discovery and descriptions return names and parameter metadata but never saved values. List, description, resolution, and any future deletion query must include the selected `operation_id` explicitly.
 
 UUID-based payload actions verify operation ownership and C2-profile association. Hosted-file actions verify operation ownership before mutation.
 

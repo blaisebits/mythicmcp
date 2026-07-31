@@ -134,6 +134,48 @@ async def test_task_returns_handle_without_waiting():
     variables = query.await_args.kwargs["variables"]
     assert variables["callback_id"] == 39
     assert variables["params"] == "whoami"
+    assert variables["tasking_location"] == "command_line"
+    assert "tasking_location: $tasking_location" in query.await_args.kwargs["query"]
+
+
+@pytest.mark.asyncio
+async def test_structured_task_uses_mythic_dictionary_parser():
+    detail = callback_detail()
+    detail.input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "depth": {"type": "integer", "default": 1},
+        },
+        "additionalProperties": False,
+        "x-mythic-parameter-group": "Default",
+    }
+    with patch(
+        "mythicmcp.v2_tools.describe_capability",
+        new_callable=AsyncMock,
+        return_value=detail,
+    ), patch(
+        "mythic.mythic.execute_custom_query",
+        new_callable=AsyncMock,
+        return_value={
+            "createTask": {
+                "status": "success",
+                "id": 902,
+                "display_id": 78,
+                "error": "",
+            }
+        },
+    ) as query:
+        result = await create_task(
+            context(), detail.id, {"path": ".", "depth": 1}
+        )
+
+    assert result.handle == "task:902"
+    variables = query.await_args.kwargs["variables"]
+    assert variables["params"] == '{"path":".","depth":1}'
+    assert variables["parameter_group_name"] == "Default"
+    assert variables["tasking_location"] == "mcp"
+
 
 
 @pytest.mark.asyncio

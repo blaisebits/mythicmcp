@@ -200,6 +200,45 @@ query ReadC2Profile($name: String!) {
 }
 """
 
+C2_INSTANCE_DISCOVERY_QUERY = """
+query DiscoverSavedC2Instances($name: String!, $operation_id: Int!) {
+  c2profile(where: {name: {_eq: $name}, deleted: {_eq: false}}) {
+    id
+    c2profileparametersinstances(
+      where: {
+        operation_id: {_eq: $operation_id},
+        instance_name: {_is_null: false}
+      },
+      distinct_on: instance_name,
+      order_by: {instance_name: asc}
+    ) {
+      instance_name
+    }
+  }
+}
+"""
+
+C2_INSTANCE_DESCRIPTION_QUERY = """
+query DescribeSavedC2Instance(
+  $name: String!,
+  $instance_name: String!,
+  $operation_id: Int!
+) {
+  c2profileparametersinstance(
+    where: {
+      operation_id: {_eq: $operation_id},
+      instance_name: {_eq: $instance_name},
+      c2profile: {name: {_eq: $name}, deleted: {_eq: false}},
+      c2profileparameter: {deleted: {_eq: false}}
+    },
+    order_by: {c2_profile_parameters_id: asc}
+  ) {
+    c2profileparameter { name parameter_type }
+  }
+}
+"""
+
+
 
 SERVICE_QUERY = """
 query ReadService($name: String!) {
@@ -243,6 +282,21 @@ query DescribePayloadBuild($name: String!) {
 
 
 C2_ACTIONS: dict[str, dict[str, Any]] = {
+    "save-instance": {
+        "name": "Save reusable profile instance",
+        "description": (
+            "Create or update an operation-scoped reusable parameter instance "
+            "for the selected C2 profile"
+        ),
+        "operation_type": "mutation",
+        "field": "create_c2_instance",
+        "schema": {},
+        "arguments": {
+            "instance_name": "$input.instance_name",
+            "c2_instance": "$json_encoded_input.c2_profile_parameters",
+            "c2profile_id": "$target.c2_profile_id",
+        },
+    },
     "start-stop": {
         "name": "Start or stop profile",
         "description": "Start or stop the selected C2 profile container",
@@ -417,6 +471,56 @@ def parameter_schema(parameter_type: str, choices: Any = None) -> dict[str, Any]
         schema["enum"] = values
     return schema
 
+
+
+def c2_parameter_object_schema(
+    parameters: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build a reusable object schema from live C2 parameter definitions."""
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    for parameter in parameters:
+        schema = parameter_schema(
+            parameter.get("parameter_type", ""),
+            parameter.get("choices"),
+        )
+        normalized = (
+            str(parameter.get("parameter_type") or "")
+            .lower()
+            .replace("_", "")
+            .replace("-", "")
+        )
+        if normalized == "typedarray":
+            schema = {
+                "type": "array",
+                "items": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            }
+        schema["description"] = parameter.get("description") or ""
+        if parameter.get("default_value") is not None:
+            schema["default"] = parameter_default(
+                parameter.get("default_value"), schema
+            )
+        if parameter.get("randomize"):
+            schema["x-mythic-randomize"] = True
+        if parameter.get("verifier_regex"):
+            schema["pattern"] = parameter["verifier_regex"]
+        name = parameter.get("name")
+        if not name:
+            continue
+        properties[name] = schema
+        if parameter.get("required"):
+            required.append(name)
+    result: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        result["required"] = required
+    return result
 
 async def _query(
     mythic_instance: mythic_classes.Mythic,
@@ -706,7 +810,7 @@ async def _discover_capabilities(
         if not rows:
             raise DiscoveryError(f"C2 profile '{target_id}' was not found")
         row = rows[0]
-        return [
+        items = [
             DiscoveryItem(
                 id=capability_id(
                     "c2-profile", target_id, "action", action_name
@@ -729,6 +833,51 @@ async def _discover_capabilities(
             or needle
             in f"{action_name} {action['name']} {action['description']}".lower()
         ]
+        operation_id = getattr(mythic_instance, "current_operation_id", 0)
+        if operation_id:
+            instance_result = await _query(
+                mythic_instance,
+                C2_INSTANCE_DISCOVERY_QUERY,
+                {"name": target_id, "operation_id": operation_id},
+            )
+            instance_profiles = instance_result.get("c2profile", [])
+            if instance_profiles:
+                for instance in (
+                    instance_profiles[0].get("c2profileparametersinstances")
+                    or []
+                ):
+                    instance_name = instance.get("instance_name")
+                    if not instance_name:
+                        continue
+                    if needle and needle not in (
+                        f"{instance_name} {target_id} saved reusable instance"
+                    ).lower():
+                        continue
+                    items.append(
+                        DiscoveryItem(
+                            id=capability_id(
+                                "c2-profile",
+                                target_id,
+                                "instance",
+                                instance_name,
+                            ),
+                            item_type="c2_instance",
+                            name=instance_name,
+                            description=(
+                                f"Saved {target_id} parameter instance in the "
+                                "current operation"
+                            ),
+                            target_type="c2_profile",
+                            target_id=target_id,
+                            available=True,
+                            executable=False,
+                            metadata={
+                                "c2_profile": target_id,
+                                "instance_name": instance_name,
+                            },
+                        )
+                    )
+        return items
 
     result = await _query(mythic_instance, SERVICE_QUERY, {"name": target_id})
     rows = result.get("consuming_container", [])
@@ -808,6 +957,10 @@ async def describe(
         return await _describe_c2_action(
             mythic_instance, capability, parts[1], parts[3]
         )
+    if len(parts) == 4 and parts[0] == "c2-profile" and parts[2] == "instance":
+        return await _describe_c2_instance(
+            mythic_instance, capability, parts[1], parts[3]
+        )
     if len(parts) == 3 and parts[0] == "service" and parts[2] == "test":
         return await _describe_service_test(
             mythic_instance, capability, parts[1]
@@ -837,8 +990,15 @@ async def _describe_callback_command(
     command = response.command
     if command.argument_mode == "cli":
         schema = {"type": "string", "description": command.execution_notes}
+        input_mode = "raw_cli"
+        parser_mode = "string"
+        example_input: str | dict[str, Any] = command.example_arguments
     else:
         schema = command_parameter_groups_schema(command.parameters)
+        input_mode = "structured_object"
+        parser_mode = "dictionary"
+        parsed_example = _parse_json(command.example_arguments, {})
+        example_input = parsed_example if isinstance(parsed_example, dict) else {}
     dynamic = []
     if any(parameter.dynamic_query_function for parameter in command.parameters):
         dynamic.append("dynamic_query_function")
@@ -862,6 +1022,7 @@ async def _describe_callback_command(
                 "command": command.command_name,
                 "payload_type": source,
                 "params": "$serialized_input",
+                "tasking_location": "$derived_tasking_location",
                 "parameter_group_name": "$selected_parameter_group",
             },
             dynamic_resolvers=dynamic,
@@ -873,7 +1034,10 @@ async def _describe_callback_command(
             "argument_mode": command.argument_mode,
             "usage": command.usage,
             "execution_usage": command.execution_usage,
+            "input_mode": input_mode,
+            "parser_mode": parser_mode,
             "example_arguments": command.example_arguments,
+            "example_input": example_input,
             "attributes": command.attributes,
         },
     )
@@ -904,6 +1068,10 @@ def command_parameter_groups_schema(parameters: list[Any]) -> dict[str, Any]:
                     )
                 )
             schema["description"] = parameter.description
+            schema["x-mythic-name"] = parameter.name
+            schema["x-mythic-cli-name"] = parameter.cli_name
+            schema["x-mythic-display-name"] = parameter.display_name
+            schema["x-mythic-ui-position"] = parameter.ui_position
             if parameter.default_value not in ("", None):
                 schema["default"] = _parse_json(
                     parameter.default_value, parameter.default_value
@@ -1065,13 +1233,39 @@ async def _describe_payload_build(
                 "type": "array",
                 "items": {"oneOf": c2_profile_schemas},
             },
+            "c2_instances": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "instance_id": {
+                            "type": "string",
+                            "description": (
+                                "Opaque ID discovered beneath a compatible C2 profile"
+                            ),
+                        }
+                    },
+                    "required": ["instance_id"],
+                    "additionalProperties": False,
+                },
+            },
             "build_parameters": build_schema,
         },
         "required": [
             "selected_os",
             "filename",
-            "c2_profiles",
             "build_parameters",
+        ],
+        "oneOf": [
+            {
+                "required": ["c2_profiles"],
+                "not": {"required": ["c2_instances"]},
+            },
+            {
+                "required": ["c2_instances"],
+                "not": {"required": ["c2_profiles"]},
+            },
         ],
         "additionalProperties": False,
     }
@@ -1096,6 +1290,12 @@ async def _describe_payload_build(
             "payload_type_id": row["id"],
             "wrapper": bool(row.get("wrapper")),
             "compatible_c2_profiles": compatible_c2_profiles,
+            "supports_multiple_c2_in_build": bool(
+                row.get("supports_multiple_c2_in_build")
+            ),
+            "supports_multiple_c2_instances_in_build": bool(
+                row.get("supports_multiple_c2_instances_in_build")
+            ),
         },
     )
 
@@ -1114,6 +1314,23 @@ async def _describe_c2_action(
     if not rows:
         raise DiscoveryError(f"C2 profile '{profile_name}' was not found")
     row = rows[0]
+    input_schema = action["schema"]
+    if action_name == "save-instance":
+        input_schema = {
+            "type": "object",
+            "properties": {
+                "instance_name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                },
+                "c2_profile_parameters": c2_parameter_object_schema(
+                    row.get("c2profileparameters") or []
+                ),
+            },
+            "required": ["instance_name", "c2_profile_parameters"],
+            "additionalProperties": False,
+        }
     return CapabilityDescription(
         id=capability,
         kind="c2_action",
@@ -1123,7 +1340,7 @@ async def _describe_c2_action(
         target_id=profile_name,
         executable=True,
         executor="mythic_c2",
-        input_schema=action["schema"],
+        input_schema=input_schema,
         graphql=GraphQLBinding(
             operation_type=action["operation_type"],
             field=action["field"],
@@ -1133,6 +1350,57 @@ async def _describe_c2_action(
             "c2_profile_id": row["id"],
             "profile_running": bool(row.get("running")),
             "container_running": bool(row.get("container_running")),
+        },
+    )
+
+
+async def _describe_c2_instance(
+    mythic_instance: mythic_classes.Mythic,
+    capability: str,
+    profile_name: str,
+    instance_name: str,
+) -> CapabilityDescription:
+    operation_id = getattr(mythic_instance, "current_operation_id", 0)
+    if not operation_id:
+        raise DiscoveryError(
+            "Set a current operation before describing saved C2 instances"
+        )
+    result = await _query(
+        mythic_instance,
+        C2_INSTANCE_DESCRIPTION_QUERY,
+        {
+            "name": profile_name,
+            "instance_name": instance_name,
+            "operation_id": operation_id,
+        },
+    )
+    rows = result.get("c2profileparametersinstance", [])
+    if not rows:
+        raise DiscoveryError(
+            "Saved C2 instance was not found in the current operation"
+        )
+    parameter_names = sorted(
+        {
+            (row.get("c2profileparameter") or {}).get("name")
+            for row in rows
+            if (row.get("c2profileparameter") or {}).get("name")
+        }
+    )
+    return CapabilityDescription(
+        id=capability,
+        kind="c2_instance",
+        name=instance_name,
+        description=(
+            f"Operation-scoped reusable parameter instance for {profile_name}"
+        ),
+        target_type="c2_profile",
+        target_id=profile_name,
+        executable=False,
+        metadata={
+            "c2_profile": profile_name,
+            "instance_name": instance_name,
+            "parameter_names": parameter_names,
+            "parameter_count": len(parameter_names),
         },
     )
 
