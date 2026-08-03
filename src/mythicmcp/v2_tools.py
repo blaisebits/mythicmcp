@@ -19,6 +19,10 @@ from mythicmcp.capabilities import (
     describe,
     discover,
 )
+from mythicmcp.callback_liveness import (
+    callback_liveness_data,
+    callback_liveness_status,
+)
 from mythicmcp.resolvers import ResolutionError, resolve_description
 from mythicmcp.connection import MythicContext
 from mythicmcp.structured_outputs import (
@@ -1150,6 +1154,20 @@ query V2ObserveEvent($id: Int!, $operation_id: Int!) {
 """
 
 
+CALLBACK_OBSERVE_QUERY = """
+query V2ObserveCallback($id: Int!, $operation_id: Int!) {
+  callback(
+    where: {id: {_eq: $id}, operation_id: {_eq: $operation_id}},
+    limit: 1
+  ) {
+    id display_id active dead host user os architecture
+    last_checkin current_time sleep_info
+    payload { payloadtype { name } }
+  }
+}
+"""
+
+
 _FAILED_TASK_STATUSES = {
     "canceled",
     "cancelled",
@@ -1329,7 +1347,10 @@ async def _observe_once(
     from mythicmcp.tools.tasks import _decode_response_text
 
     if ":" not in handle:
-        raise V2ToolError("handle must be task:<id>, payload:<uuid>, or event:<id>")
+        raise V2ToolError(
+            "handle must be task:<id>, payload:<uuid>, event:<id>, "
+            "or callback:<id>"
+        )
     kind, raw_id = handle.split(":", 1)
     operation_id = _require_operation(context)
     if kind == "task":
@@ -1543,6 +1564,44 @@ async def _observe_once(
             items=steps[:limit],
             outcome=_lifecycle_outcome(status, terminal),
         )
+    if kind == "callback":
+        try:
+            callback_id = int(raw_id)
+        except ValueError as exc:
+            raise V2ToolError("Invalid callback handle") from exc
+        result = await _gql(
+            context,
+            CALLBACK_OBSERVE_QUERY,
+            {"id": callback_id, "operation_id": operation_id},
+        )
+        callbacks = result.get("callback", [])
+        callback = callbacks[0] if callbacks else None
+        if not callback:
+            raise V2ToolError(
+                "Callback was not found in the current operation"
+            )
+        agent_type = (
+            ((callback.get("payload") or {}).get("payloadtype") or {}).get(
+                "name", ""
+            )
+        )
+        data = {
+            "id": callback.get("id"),
+            "display_id": callback.get("display_id"),
+            "host": callback.get("host", ""),
+            "user": callback.get("user", ""),
+            "os": callback.get("os", ""),
+            "architecture": callback.get("architecture", ""),
+            "agent_type": agent_type,
+            **callback_liveness_data(callback),
+        }
+        return Observation(
+            handle=handle,
+            kind="callback",
+            status=callback_liveness_status(callback),
+            terminal=False,
+            data=data,
+        )
     raise V2ToolError("Unsupported handle type")
 
 
@@ -1588,7 +1647,8 @@ async def observe(
             text_limit,
         )
         if (
-            result.terminal
+            result.kind == "callback"
+            or result.terminal
             or result.items
             or result.structured_results
             or time.monotonic() >= deadline

@@ -14,6 +14,7 @@ Breaking redesign of the MCP surface.
 - Operation-scoped reusable C2 instance discovery, live-schema saving, and opaque saved-instance references for payload builds
 - `mythic_observe` normalizes recognized CustomBrowser, file-browser, and process-list responses losslessly, pages structured results, and exposes response-specific continuation cursors for large plain-text output
 - Observation outcomes distinguish semantic success, partial results, and explicit failure from Mythic's raw task lifecycle status
+- Callback discovery and observation expose Mythic-server-relative check-in age, source timestamps, conservative liveness state, and optional opaque sleep information
 - API-token validation and explicit current-operation boundary checks
 - `mythic-operations` agent skill and read-only live v0.2 probe
 

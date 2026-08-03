@@ -38,7 +38,7 @@ The expected agent flow is:
 3. `mythic_discover` with `target_types`, `targets`, then `capabilities`
 4. `mythic_describe` for the selected capability
 5. `mythic_task`, `mythic_build`, `mythic_c2`, or `mythic_service`
-6. `mythic_observe` for returned asynchronous handles
+6. `mythic_observe` for returned asynchronous handles or callback liveness
 
 File transfer is handled by `mythic_file`. Preserve the 25 MiB MCP transfer limit unless a deliberate transport design replaces it.
 

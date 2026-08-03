@@ -283,9 +283,13 @@ async def mythic_observe(
     text_cursor: str = "",
     text_limit: int = 8192,
 ) -> Observation:
-    """Observe task output, payload builds, or eventing execution.
+    """Observe task output, payload builds, eventing, or callback liveness.
 
-    Accepts `task:<id>`, `payload:<uuid>`, and `event:<id>` handles. `after`
+    Accepts `task:<id>`, `payload:<uuid>`, `event:<id>`, and
+    `callback:<id>` handles. Callback observations calculate check-in age
+    from Mythic's server time and last-checkin time, never the MCP host clock.
+    Agent-defined sleep information is returned as optional evidence and is
+    not parsed into a universal timeout. `after`
     and `limit` page outer task responses by stable response ID. For each outer
     page, `structured_offset` and `structured_limit` page lossless normalized
     CustomBrowser, file-browser, and process-list items. Large plain-text rows

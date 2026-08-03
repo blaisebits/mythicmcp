@@ -12,6 +12,11 @@ from urllib.parse import quote, unquote, urlparse
 
 from pydantic import BaseModel, Field
 
+from mythicmcp.callback_liveness import (
+    callback_liveness_data,
+    callback_liveness_status,
+)
+
 if TYPE_CHECKING:
     from mythic import mythic_classes
 
@@ -106,7 +111,8 @@ query DiscoverCallbacks($operation_id: Int!, $search: String!, $limit: Int!, $of
     limit: $limit,
     offset: $offset
   ) {
-    id display_id active host user domain os architecture
+    id display_id active dead host user domain os architecture
+    last_checkin current_time sleep_info
     payload { payloadtype { name } }
   }
 }
@@ -638,6 +644,7 @@ async def discover(
 
 def _callback_target(row: dict[str, Any]) -> DiscoveryItem:
     agent = ((row.get("payload") or {}).get("payloadtype") or {}).get("name", "")
+    liveness = callback_liveness_data(row)
     return DiscoveryItem(
         id=capability_id("callback", row["id"]),
         item_type="callback",
@@ -653,6 +660,9 @@ def _callback_target(row: dict[str, Any]) -> DiscoveryItem:
             "os": row.get("os", ""),
             "architecture": row.get("architecture", ""),
             "domain": row.get("domain", ""),
+            "observation_handle": f"callback:{row['id']}",
+            "liveness_status": callback_liveness_status(row),
+            **liveness,
         },
     )
 

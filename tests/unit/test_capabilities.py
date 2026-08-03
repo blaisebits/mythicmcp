@@ -76,9 +76,14 @@ async def test_discovers_callback_targets_with_pagination():
 
     assert result.items[0].target_id == "42"
     assert result.items[0].metadata["agent_type"] == "apollo"
+    assert result.items[0].metadata["observation_handle"] == "callback:42"
+    assert result.items[0].metadata["liveness_status"] == "active_unverified"
+    assert result.items[0].metadata["checkin_age_source"] == "unavailable"
     assert result.next_offset == 1
     assert query.await_args.kwargs["variables"]["operation_id"] == 3
     assert query.await_args.kwargs["variables"]["limit"] == 2
+    assert "current_time" in query.await_args.kwargs["query"]
+    assert "last_checkin" in query.await_args.kwargs["query"]
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
 ---
 name: mythic-operations
-description: Operate a Mythic C2 deployment through MythicMCP's static tools. Use for checking Mythic connectivity and operation context, discovering callbacks or deployment-specific capabilities, tasking callbacks, building payloads, managing C2 actions and files, invoking consuming services, or observing asynchronous Mythic work.
+description: Operate a Mythic C2 deployment through MythicMCP's static tools. Use for checking connectivity and operation context, discovering callbacks or deployment-specific capabilities, assessing callback liveness, tasking callbacks, building payloads, managing C2 actions and files, invoking consuming services, observing asynchronous Mythic work, or paging structured and large command output without data loss.
 ---
 
 # Mythic Operations
@@ -105,6 +105,35 @@ Pass returned handles to `mythic_observe`:
 - `task:<id>` for task state and response output
 - `payload:<uuid>` for build state and artifacts
 - `event:<id>` for eventing execution
+- `callback:<id>` for a fresh server-relative liveness snapshot
+
+Callback target discovery provides `metadata.observation_handle`. Use it
+directly instead of constructing a handle. Compare callback timing with
+`checkin_age_seconds`, which MythicMCP derives from Mythic's
+`mythic_server_time` and `last_checkin`. Do not compare either timestamp with
+the MCP client clock. Require `checkin_age_source="mythic_server"` before
+treating the age as valid. If `checkin_age_anomaly=true`, report the source
+timestamps and anomaly instead of correcting or clamping the age.
+
+Treat `reported_dead` as Mythic's payload-container assessment, `inactive` as
+operator-disabled, and `active_unverified` only as active and not currently
+reported dead. `active_unverified` does not prove the callback is alive.
+Use `mythic_reported_dead` as evidence, not a locally derived verdict.
+
+Treat `sleep_info` as optional, agent-defined evidence. Check
+`sleep_info_available` before using it. If it is false, report the callback's
+cadence as unknown; do not substitute an assumed payload default. If it is
+true, report the agent and C2 profile fields with their provenance, but do not
+assume interval units, jitter semantics, or a universal timeout across agent
+types. For example, Apollo may leave the value empty while Poseidon may report
+profile-specific interval, jitter, and kill-date fields. Do not reconstruct a
+missing cadence from task history or build defaults unless the available MCP
+responses provide the relevant completed task and exact payload configuration;
+label any such result as inferred rather than agent-reported.
+
+Callback observations are immediate snapshots even when `wait_seconds` is
+nonzero. Re-observe the same handle for a newer snapshot; do not expect one
+call to wait for the next check-in.
 
 For task output, start with `after=0`; `after` is a stable response-ID cursor and `limit` bounds the outer response page. For each outer page, start with `structured_offset=0` and inspect `structured_results` before `items`. Known CustomBrowser, file-browser, and process outputs are normalized losslessly while their bulky raw JSON is omitted from `items`.
 

@@ -64,7 +64,7 @@ See [`.mcp.json.example`](./.mcp.json.example) for a local example.
 | `mythic_c2` | Run an allowlisted discovered C2-profile action |
 | `mythic_file` | Upload, download, or list operation files |
 | `mythic_service` | Run an executable consuming-service action |
-| `mythic_observe` | Observe handles; page structured datasets and large plain-text rows losslessly without returning bulky raw responses |
+| `mythic_observe` | Observe asynchronous handles or callback liveness; page structured and large plain-text output losslessly |
 
 The MCP tool list is fixed. `mythic_discover` queries the live deployment, so the capabilities returned for callbacks, payload types, C2 profiles, and services can change without restarting MythicMCP.
 
@@ -78,6 +78,8 @@ The MCP tool list is fixed. `mythic_discover` queries the live deployment, so th
 6. Pass a capability ID to `mythic_describe`.
 7. Call the returned semantic executor.
 8. Pass asynchronous handles to `mythic_observe`.
+
+Callback discovery also returns a `callback:<id>` observation handle with a Mythic-server-relative check-in age that is independent of the MCP host clock.
 
 For task handles, consume every structured `next_offset` and large-text `next_text_cursor` for the current outer response page before advancing `after=next_cursor`. Structured limits and text character windows bound each call without truncating the underlying output.
 

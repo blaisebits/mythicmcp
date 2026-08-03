@@ -149,6 +149,22 @@ Handle routing:
 - `task:<id>` queries a task through its callback's current-operation relationship and pages responses by stable response ID.
 - `payload:<uuid>` filters payloads by UUID and current operation.
 - `event:<id>` filters event group instances by ID and current operation.
+- `callback:<id>` filters a callback by ID and current operation and returns a
+  fresh liveness snapshot.
+
+Callback discovery advertises an `observation_handle` and includes the same
+server-relative timing snapshot. Mythic's computed `current_time` and stored
+`last_checkin` are returned together, and MythicMCP appends
+`checkin_age_seconds = current_time - last_checkin`. Both source timestamps are
+preserved as `mythic_server_time` and `last_checkin`. The calculation never
+uses the MCP host clock. A negative age is retained and marked with
+`checkin_age_anomaly=true` instead of being clamped.
+
+Callback `status` is conservative: `inactive`, `reported_dead`, or
+`active_unverified`. The payload container owns Mythic's `dead` assessment.
+Agent-defined `sleep_info` is returned with `sleep_info_available` but is not
+parsed into a universal timeout because formats and semantics vary by agent
+and C2 profile.
 
 For task handles, known CustomBrowser, file-browser, and process response JSON is normalized losslessly into `structured_results`; the bulky raw JSON is replaced by a concise marker in `items`. `after` and `limit` page outer response records. Within each outer page, `structured_offset` and `structured_limit` page every normalized result independently; the inner limit defaults to 25, accepts 1 through 500, and never discards data. Each result reports `total_items`, `offset`, `returned_items`, `omitted_items`, `remaining_items`, `next_offset`, and `truncated`. `raw_size_bytes` records the omitted raw response size, while `source_response_ids` identifies the response records merged into the result. Large plain-text rows are paged losslessly after decoding: the item contains one line-aware character window in `response`, `text_paged=true`, and `text_page` metadata with counts, a full-content SHA-256, and an opaque `next_text_cursor`. Repeat the same handle and outer `after`/`limit` with that `text_cursor`; the continuation response contains only the selected response row, so retain unrelated outer items and the initial outer `next_cursor`. `text_limit` defaults to 8192 characters and accepts 1 through 65536. Exhaust all structured and text continuations before advancing `after=next_cursor`. Small plain-text responses remain inline.
 
@@ -169,4 +185,5 @@ must accumulate signals while following `assessment_next_cursor`. The
 `assessment_after`, assessed and total counts, and continuation cursor make
 that page scope explicit without requiring an unbounded task-global query.
 
-`wait_seconds` is optional short polling capped at 30 seconds. The GraphQL calls remain bounded.
+`wait_seconds` is optional short polling capped at 30 seconds. Callback
+observations are immediate snapshots. The GraphQL calls remain bounded.

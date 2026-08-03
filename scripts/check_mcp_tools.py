@@ -31,7 +31,7 @@ EXPECTED_TOOLS = {
     "mythic_c2": "Run a discovered C2-profile action",
     "mythic_file": "Upload, download, or list operation files",
     "mythic_service": "Run an executable consuming-service capability",
-    "mythic_observe": "Observe task, payload, or event handles",
+    "mythic_observe": "Observe task, payload, event, or callback handles",
 }
 
 
