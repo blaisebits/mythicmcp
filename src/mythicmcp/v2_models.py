@@ -103,6 +103,27 @@ class StructuredResult(BaseModel):
     raw_size_bytes: int = 0
 
 
+class OutcomeSignal(BaseModel):
+    """Explicit evidence used to derive an observation outcome."""
+
+    source: Literal["task_status", "response_error", "structured_output"]
+    state: Literal["succeeded", "failed"]
+    response_ids: list[int] = Field(default_factory=list)
+    detail: str = ""
+
+
+class ObservationOutcome(BaseModel):
+    """Semantic result distinct from Mythic's raw lifecycle status."""
+
+    state: Literal["pending", "completed", "succeeded", "partial", "failed"]
+    scope: Literal["task", "page"] = "task"
+    assessment_after: int = 0
+    assessment_next_cursor: int | None = None
+    assessed_response_count: int = 0
+    total_response_count: int = 0
+    signals: list[OutcomeSignal] = Field(default_factory=list)
+
+
 class Observation(BaseModel):
     handle: str
     kind: str
@@ -111,5 +132,6 @@ class Observation(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
     items: list[dict[str, Any]] = Field(default_factory=list)
     structured_results: list[StructuredResult] = Field(default_factory=list)
+    outcome: ObservationOutcome | None = None
     next_cursor: int | str | None = None
     retrieved_at: datetime = Field(default_factory=utc_now)

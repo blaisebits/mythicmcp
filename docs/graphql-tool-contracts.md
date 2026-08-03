@@ -152,4 +152,21 @@ Handle routing:
 
 For task handles, known CustomBrowser, file-browser, and process response JSON is normalized losslessly into `structured_results`; the bulky raw JSON is replaced by a concise marker in `items`. `after` and `limit` page outer response records. Within each outer page, `structured_offset` and `structured_limit` page every normalized result independently; the inner limit defaults to 25, accepts 1 through 500, and never discards data. Each result reports `total_items`, `offset`, `returned_items`, `omitted_items`, `remaining_items`, `next_offset`, and `truncated`. `raw_size_bytes` records the omitted raw response size, while `source_response_ids` identifies the response records merged into the result. Large plain-text rows are paged losslessly after decoding: the item contains one line-aware character window in `response`, `text_paged=true`, and `text_page` metadata with counts, a full-content SHA-256, and an opaque `next_text_cursor`. Repeat the same handle and outer `after`/`limit` with that `text_cursor`; the continuation response contains only the selected response row, so retain unrelated outer items and the initial outer `next_cursor`. `text_limit` defaults to 8192 characters and accepts 1 through 65536. Exhaust all structured and text continuations before advancing `after=next_cursor`. Small plain-text responses remain inline.
 
+Every observation preserves Mythic's raw lifecycle `status` and separately
+returns an `outcome`. Task outcomes use only explicit evidence: a failing task
+status, `response.is_error=true`, or structured output containing
+`success=false`, a non-empty `error`, or `success=true`. Arbitrary plain text is
+never classified by keyword. `failed` means explicit failure with no successful
+sub-result, while `partial` preserves mixed success and failure; an explicit
+failing task lifecycle still makes the task `failed`. `succeeded` means the
+assessed scope has explicit success and no failure. `completed` means the task
+is terminal but its semantic result is not known, and `pending` means it is
+nonterminal.
+
+`signals` identifies the evidence and response IDs. `scope=task` means the
+current call assessed every response from ID zero; `scope=page` means callers
+must accumulate signals while following `assessment_next_cursor`. The
+`assessment_after`, assessed and total counts, and continuation cursor make
+that page scope explicit without requiring an unbounded task-global query.
+
 `wait_seconds` is optional short polling capped at 30 seconds. The GraphQL calls remain bounded.

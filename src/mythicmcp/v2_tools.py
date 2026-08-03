@@ -41,7 +41,9 @@ from mythicmcp.v2_models import (
     FileResult,
     ImmediateResult,
     Observation,
+    ObservationOutcome,
     OperationSelectionResponse,
+    OutcomeSignal,
     StatusResponse,
     StructuredResult,
 )
@@ -1148,6 +1150,172 @@ query V2ObserveEvent($id: Int!, $operation_id: Int!) {
 """
 
 
+_FAILED_TASK_STATUSES = {
+    "canceled",
+    "cancelled",
+    "cleared",
+    "error",
+    "failed",
+    "opsec post blocked",
+    "opsec pre blocked",
+    "timed out",
+    "timeout",
+}
+
+
+def _task_status_failed(status: Any) -> bool:
+    normalized = str(status or "").strip().casefold()
+    return normalized in _FAILED_TASK_STATUSES or normalized.startswith("error:")
+
+
+def _structured_outcome_signal(
+    normalized: dict[str, Any],
+) -> OutcomeSignal | None:
+    summary = normalized.get("summary") or {}
+    success = summary.get("success")
+    response_ids = [
+        int(response_id)
+        for response_id in normalized.get("source_response_ids") or []
+    ]
+    kind = str(normalized.get("kind") or "structured")
+    if success is False:
+        return OutcomeSignal(
+            source="structured_output",
+            state="failed",
+            response_ids=response_ids,
+            detail=f"{kind} explicitly reported success=false",
+        )
+    error = summary.get("error")
+    if error not in (None, "", False, [], {}):
+        return OutcomeSignal(
+            source="structured_output",
+            state="failed",
+            response_ids=response_ids,
+            detail=f"{kind} explicitly reported an error",
+        )
+    if success is True:
+        return OutcomeSignal(
+            source="structured_output",
+            state="succeeded",
+            response_ids=response_ids,
+            detail=f"{kind} explicitly reported success=true",
+        )
+    return None
+
+
+def _compact_outcome_signals(
+    signals: list[OutcomeSignal],
+) -> list[OutcomeSignal]:
+    compacted: dict[tuple[str, str, str], OutcomeSignal] = {}
+    for signal in signals:
+        key = (signal.source, signal.state, signal.detail)
+        if key not in compacted:
+            compacted[key] = signal.model_copy(deep=True)
+            continue
+        known_ids = set(compacted[key].response_ids)
+        compacted[key].response_ids.extend(
+            response_id
+            for response_id in signal.response_ids
+            if response_id not in known_ids
+        )
+        known_ids.update(signal.response_ids)
+    return list(compacted.values())
+
+
+def _task_outcome(
+    task: dict[str, Any],
+    rows: list[dict[str, Any]],
+    normalized_results: list[dict[str, Any]],
+    *,
+    after: int,
+    next_cursor: int | None,
+) -> ObservationOutcome:
+    signals: list[OutcomeSignal] = []
+    if _task_status_failed(task.get("status")):
+        signals.append(
+            OutcomeSignal(
+                source="task_status",
+                state="failed",
+                detail="Mythic task lifecycle reported failure",
+            )
+        )
+
+    response_error_ids = [
+        int(row.get("id") or 0)
+        for row in rows
+        if bool(row.get("is_error"))
+    ]
+    if response_error_ids:
+        signals.append(
+            OutcomeSignal(
+                source="response_error",
+                state="failed",
+                response_ids=response_error_ids,
+                detail="One or more Mythic responses set is_error=true",
+            )
+        )
+
+    signals.extend(
+        signal
+        for result in normalized_results
+        if (signal := _structured_outcome_signal(result)) is not None
+    )
+    signals = _compact_outcome_signals(signals)
+
+    total_response_count = int(task.get("response_count") or 0)
+    task_scope = (
+        after == 0
+        and next_cursor is None
+        and len(rows) >= total_response_count
+    )
+    has_task_failure = any(
+        signal.source == "task_status" and signal.state == "failed"
+        for signal in signals
+    )
+    has_failure = any(signal.state == "failed" for signal in signals)
+    has_success = any(signal.state == "succeeded" for signal in signals)
+    if has_task_failure:
+        state = "failed"
+    elif has_failure and has_success:
+        state = "partial"
+    elif has_failure:
+        state = "failed"
+    elif not bool(task.get("completed")):
+        state = "pending"
+    elif has_success:
+        state = "succeeded"
+    else:
+        # Mythic's terminal "success" means the task lifecycle completed; it
+        # does not prove that an arbitrary command achieved its requested goal.
+        state = "completed"
+
+    return ObservationOutcome(
+        state=state,
+        scope="task" if task_scope else "page",
+        assessment_after=after,
+        assessment_next_cursor=next_cursor,
+        assessed_response_count=len(rows),
+        total_response_count=total_response_count,
+        signals=signals,
+    )
+
+
+def _lifecycle_outcome(status: Any, terminal: bool) -> ObservationOutcome:
+    normalized = str(status or "").strip().casefold()
+    if (
+        normalized in {"error", "failed", "canceled", "cancelled"}
+        or normalized.startswith("error:")
+    ):
+        state = "failed"
+    elif normalized in {"success", "succeeded", "complete", "completed"}:
+        state = "succeeded"
+    elif terminal:
+        state = "completed"
+    else:
+        state = "pending"
+    return ObservationOutcome(state=state)
+
+
 async def _observe_once(
     context: MythicContext,
     handle: str,
@@ -1210,10 +1378,13 @@ async def _observe_once(
                     "repeat the same after and limit values"
                 )
 
-        items = []
-        normalized_results = []
+        items: list[dict[str, Any]] = []
+        normalized_results: list[dict[str, Any]] = []
         browser_definitions = result.get("custombrowser", [])
-        for row in visible:
+        prepared_rows: list[
+            tuple[dict[str, Any], str, dict[str, Any] | None]
+        ] = []
+        for row in outer_visible:
             response_id = int(row.get("id") or 0)
             decoded_text = _decode_response_text(row.get("response_text", ""))
             normalized = normalize_structured_output(
@@ -1222,6 +1393,21 @@ async def _observe_once(
                 str(task.get("command_name") or ""),
                 browser_definitions,
             )
+            prepared_rows.append((row, decoded_text, normalized))
+
+        visible_response_ids = {
+            int(row.get("id") or 0)
+            for row in visible
+        }
+        all_normalized_results = [
+            normalized
+            for _, _, normalized in prepared_rows
+            if normalized is not None
+        ]
+        for row, decoded_text, normalized in prepared_rows:
+            response_id = int(row.get("id") or 0)
+            if response_id not in visible_response_ids:
+                continue
             item = {
                 "id": row.get("id"),
                 "cursor": row.get("id"),
@@ -1281,6 +1467,13 @@ async def _observe_once(
             if len(rows) > limit and outer_visible
             else None
         )
+        outcome = _task_outcome(
+            task,
+            outer_visible,
+            all_normalized_results,
+            after=after,
+            next_cursor=next_cursor,
+        )
         return Observation(
             handle=handle,
             kind="task",
@@ -1289,6 +1482,7 @@ async def _observe_once(
             data=task,
             items=items,
             structured_results=structured_results,
+            outcome=outcome,
             next_cursor=next_cursor,
         )
     if kind == "payload":
@@ -1302,6 +1496,7 @@ async def _observe_once(
             raise V2ToolError("Payload was not found in the current operation")
         payload = rows[0]
         phase = payload.get("build_phase", "")
+        terminal = phase not in {"", "building"}
         payload["build_diagnostics_omitted"] = True
         payload["build_diagnostics_omitted_reason"] = (
             "Mythic build logs can contain generated credentials and resolved "
@@ -1311,8 +1506,9 @@ async def _observe_once(
             handle=handle,
             kind="payload",
             status=phase,
-            terminal=phase not in {"", "building"},
+            terminal=terminal,
             data=payload,
+            outcome=_lifecycle_outcome(phase, terminal),
         )
     if kind in {"event", "eventgroupinstance"}:
         try:
@@ -1345,6 +1541,7 @@ async def _observe_once(
             terminal=terminal,
             data=event,
             items=steps[:limit],
+            outcome=_lifecycle_outcome(status, terminal),
         )
     raise V2ToolError("Unsupported handle type")
 

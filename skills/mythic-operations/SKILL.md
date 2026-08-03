@@ -112,6 +112,20 @@ Consume every non-null structured `next_offset` by repeating the same outer `aft
 
 Small plain-text responses remain inline. A large plain-text item has `text_paged=true`, contains one exact character window in `response`, and provides `text_page.next_text_cursor`, character/byte counts, remaining characters, and a full-content SHA-256. Consume each non-null text cursor by repeating the same task handle and outer `after`/`limit` with `text_cursor` set to that value. A continuation call returns only the selected response row, so retain unrelated outer items and the outer `next_cursor` from the initial page. Keep `text_limit` bounded (8192 by default, up to 65536); pages prefer newline boundaries and concatenate exactly. Exhaust every structured and text continuation for the outer page before advancing `after=next_cursor`. Use `wait_seconds` only for short polling; it is capped at 30 seconds.
 
+Read `outcome` separately from the raw Mythic `status`. Treat `failed` as an
+explicit failure signal. Treat `succeeded` as explicit semantic success.
+`partial` means explicit successful and failed sub-results were both present;
+report both instead of collapsing the task to either extreme. `completed` only
+means the task lifecycle ended without enough explicit evidence to classify
+the command result; inspect and report the output rather than calling it
+success. `pending` means polling may continue.
+
+When `outcome.scope=page`, retain `outcome.signals` and follow
+`assessment_next_cursor` as the next outer `after` value. Combine signals from
+every page: a task-status failure is `failed`; otherwise mixed success and
+failure is `partial`. `scope=task` already covers every response from ID zero.
+Do not infer success or failure by matching arbitrary words in plain text.
+
 Stop polling when `terminal=true`. Report status, errors, and relevant output without leaking credentials or unrelated operation data.
 
 Payload observations intentionally omit Mythic build messages, stdout, and
