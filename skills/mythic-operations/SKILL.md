@@ -54,6 +54,8 @@ Call `mythic_task` with the described callback-command capability.
 
 - Pass a string for raw CLI-style arguments.
 - Pass an object for structured command arguments.
+- Match structured values to the selected `input_schema` types and constraints;
+  MythicMCP rejects mismatches before submission and does not coerce values.
 - Do not JSON-encode structured arguments or supply Mythic's `tasking_location`;
   MythicMCP selects the string or dictionary parser from the described schema.
 - Pass `parameter_group` when the schema contains multiple groups.

@@ -291,6 +291,7 @@ def _serialize_task_arguments(
         raise V2ToolError(
             f"Missing required command arguments: {', '.join(missing)}"
         )
+    _validate_schema_value("arguments", arguments, selected_schema)
     return (
         json.dumps(arguments, separators=(",", ":")),
         parameter_group or None,

@@ -354,3 +354,29 @@ async def test_observe_task_pages_null_sequences_by_response_id():
     assert query.await_args.kwargs["variables"]["limit"] == 2
     assert "id: {_gt: $after}" in query.await_args.kwargs["query"]
     assert "order_by: {id: asc}" in query.await_args.kwargs["query"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_structured_task_is_rejected_before_graphql():
+    detail = callback_detail()
+    detail.input_schema = {
+        "type": "object",
+        "properties": {"limit": {"type": "integer"}},
+        "additionalProperties": False,
+        "x-mythic-parameter-group": "Default",
+    }
+    with patch(
+        "mythicmcp.v2_tools.describe_capability",
+        new_callable=AsyncMock,
+        return_value=detail,
+    ), patch(
+        "mythic.mythic.execute_custom_query",
+        new_callable=AsyncMock,
+    ) as query:
+        with pytest.raises(
+            V2ToolError,
+            match=r"arguments\.limit must be of type integer",
+        ):
+            await create_task(context(), detail.id, {"limit": "10"})
+
+    query.assert_not_awaited()
